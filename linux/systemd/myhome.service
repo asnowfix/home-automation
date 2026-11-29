@@ -2,7 +2,14 @@
 
 [Unit]
 Description=MyHome as a system service
-After=local-fs.target network.target
+After=local-fs.target network.target network-online.target
+# Wait for a gateway: at boot the daemon exits with "no gateway found" if the network is not up yet
+# (seen on the NAS, 2026-11-29: first start failed after 2.5s, NRestarts=1).
+Wants=network-online.target
+# Rate limiting to prevent restart loops. These belong in [Unit]: in [Service] systemd
+# ignores StartLimitIntervalSec ("Unknown key ... in section [Service]").
+StartLimitIntervalSec=300
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -18,10 +25,6 @@ StandardError=journal
 RestartKillSignal=SIGTERM
 KillMode=mixed
 TimeoutStopSec=30
-
-# Rate limiting to prevent restart loops
-StartLimitIntervalSec=300
-StartLimitBurst=5
 
 # Restart the service every 2 days (172800 seconds). This is a safety net, not
 # a fix: it was 6 hours until #695, where it masked a goroutine leak.

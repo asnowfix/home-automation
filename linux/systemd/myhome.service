@@ -29,6 +29,8 @@ RuntimeMaxSec=172800
 
 # Environment variables
 Environment=HOME=/var/lib/myhome
+# Crash tracebacks (#909): print all goroutines. Not "crash", which would also dump core.
+Environment=GOTRACEBACK=all
 EnvironmentFile=-/var/lib/myhome/.env
 
 [Install]

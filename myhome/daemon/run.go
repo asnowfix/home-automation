@@ -361,6 +361,15 @@ var runCmd = &cobra.Command{
 		// Store Viper instance in global options for daemon to use
 		options.ViperConfig = v
 
+		// Crash capture (#909): only the daemon installs it, never `ctl`.
+		closeCrash, err := installCrashOutput(crashDir, time.Now())
+		if err != nil {
+			log.Error(err, "Crash output not installed, continuing without it")
+		} else {
+			defer closeCrash()
+		}
+		crashTestTrigger(log) // no-op unless built with -tags crashtest
+
 		daemon := NewDaemon(ctx)
 		log.Info("Running in foreground")
 		return daemon.Run()

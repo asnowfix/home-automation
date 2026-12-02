@@ -1,6 +1,6 @@
 # #917 Record occupancy changes and vacuum missions, bin and stuck events in events.db
 
-> Last updated: 2026-12-02. Phase 2 done, phase 3 in progress.
+> Last updated: 2026-12-02. Phases 2-3 done, phase 4 (make test) in progress.
 
 ## Goal
 
@@ -25,7 +25,7 @@ per-room duration thresholds and the alert thresholds. See #917 for the event ta
    daemon (`vacuum.clean`, `vacuum.command start`, bridge commands) are noted so a mission that
    opens soon after is attributed to `myhome`. Done when tests cover: completed room clean,
    immediate abort (224), stuck, bin full then removed and reinserted, app-started mission.
-3. Occupancy: `occupancy.changed` on transitions only (reason `input`, `mobile`, `timeout`; never
+3. ✅ Occupancy: `occupancy.changed` on transitions only (reason `input`, `mobile`, `timeout`; never
    a phone name or MAC), via an `EventRecorder` interface like the vacuum's. Done when tests show
    one event per transition and none for repeated sightings.
 4. Daemon wiring: one adapter for both recorders. `make test` green.

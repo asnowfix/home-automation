@@ -8,6 +8,7 @@ import (
 	mqttclient "github.com/asnowfix/home-automation/myhome/mqtt"
 	"github.com/asnowfix/home-automation/pkg/sfr"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -59,6 +60,69 @@ type Service struct {
 	lastSeenWindow   time.Duration
 	mobilePollPeriod time.Duration
 	mobileDevices    []string // list of device name patterns to check for (case-insensitive substring match)
+
+	mu        sync.Mutex    // guards the fields below
+	recorder  EventRecorder // optional: records occupancy.changed (#917)
+	published *bool         // last occupancy published by this process; nil before the first
+}
+
+// ChangedEvent is recorded in events.db each time the published occupancy
+// changes (#917), so empty and occupied periods can be measured after the fact.
+const ChangedEvent = "occupancy.changed"
+
+// Causes of an occupancy change, in ChangedEvent's data. They never carry a
+// phone's name or address.
+const (
+	CauseInput   = "input"
+	CauseMobile  = "mobile"
+	CauseTimeout = "timeout"
+)
+
+// EventRecorder persists an event. The daemon adapts its events service to it;
+// this module does not import the events module.
+type EventRecorder interface {
+	RecordEvent(ctx context.Context, deviceID, component, event, severity, data string) error
+}
+
+// SetEventRecorder installs the recorder of occupancy changes.
+func (s *Service) SetEventRecorder(rec EventRecorder) {
+	s.mu.Lock()
+	s.recorder = rec
+	s.mu.Unlock()
+}
+
+// changed notes the occupancy just published and records it when it differs
+// from the previous one. The first publication after start is recorded too,
+// marked "first", since the retained state before it is unknown to this process.
+func (s *Service) changed(occupied bool, cause string) {
+	s.mu.Lock()
+	first := s.published == nil
+	if !first && *s.published == occupied {
+		s.mu.Unlock()
+		return
+	}
+	s.published = &occupied
+	rec := s.recorder
+	s.mu.Unlock()
+
+	s.log.Info("Occupancy changed", "occupied", occupied, "cause", cause, "first", first)
+	if rec == nil {
+		return
+	}
+	data := map[string]any{"occupied": occupied, "reason": cause}
+	if first {
+		data["first"] = true
+	}
+	b, err := json.Marshal(data)
+	if err != nil {
+		s.log.Error(err, "Failed to marshal occupancy change")
+		return
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
+	defer cancel()
+	if err := rec.RecordEvent(ctx, "house", "occupancy", ChangedEvent, "info", string(b)); err != nil {
+		s.log.Error(err, "Failed to record occupancy change")
+	}
 }
 
 func NewService(ctx context.Context, log logr.Logger, mc mqttclient.Client, window time.Duration, mobilePollPeriod time.Duration, mobileDevices []string) *Service {
@@ -119,7 +183,7 @@ type occupancy struct {
 	Reason   string `json:"reason,omitempty"`
 }
 
-func (s *Service) occupied(reason string) {
+func (s *Service) occupied(cause, reason string) {
 	// Stop existing timer if any
 	if s.lastSeenTimer != nil {
 		s.lastSeenTimer.Stop()
@@ -136,6 +200,7 @@ func (s *Service) occupied(reason string) {
 		return
 	}
 	s.mc.Publish(s.ctx, "myhome/occupancy", b, mqtt.AtLeastOnce, true /*retain*/, "myhome/occupancy")
+	s.changed(true, cause)
 
 	s.lastSeenTime.Store(time.Now().UnixNano())
 	s.lastSeenTimer = time.AfterFunc(s.lastSeenWindow, func() {
@@ -165,6 +230,7 @@ func (s *Service) occupied(reason string) {
 			return
 		}
 		s.mc.Publish(s.ctx, "myhome/occupancy", b, mqtt.AtLeastOnce, true /*retain*/, "myhome/occupancy")
+		s.changed(false, CauseTimeout)
 		s.log.Info("Published false occupancy after timer expiry", "elapsed", elapsedStr)
 	})
 }
@@ -195,7 +261,7 @@ func (s *Service) subscribeInputs() {
 			if strings.Contains(payload, "\"NotifyStatus\"") && strings.Contains(payload, "\"input:") {
 				s.log.Info("Received event with input state change", "payload", payload)
 				s.lastEvent.Store(time.Now().UnixNano())
-				s.occupied(fmt.Sprintf("input change: %s", payload))
+				s.occupied(CauseInput, fmt.Sprintf("input change: %s", payload))
 			}
 		}
 	}
@@ -234,7 +300,7 @@ func (s *Service) checkMobilePresence() {
 				if strings.ToLower(host.Status) == "online" || host.Alive > 0 {
 					s.log.Info("Mobile device detected online", "name", host.Name, "pattern", devicePattern, "ip", host.Ip, "mac", host.Mac, "status", host.Status, "alive", host.Alive)
 					s.lastMobileSeen.Store(time.Now().UnixNano())
-					s.occupied(fmt.Sprintf("seen mobile: %s (%s) on %s", host.Name, host.Mac, time.Now().Format("2006-01-02 15:04:05")))
+					s.occupied(CauseMobile, fmt.Sprintf("seen mobile: %s (%s) on %s", host.Name, host.Mac, time.Now().Format("2006-01-02 15:04:05")))
 					return
 				}
 			}

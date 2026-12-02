@@ -399,6 +399,9 @@ func (d *daemon) Run() error {
 				go eventsTracker.Start(d.ctx)
 				go eventsSvc.Start(d.ctx)
 				log.Info("Events service started", "db", options.Flags.EventsDBPath, "retention", options.Flags.EventsRetention)
+				if d.occupancyService != nil {
+					d.occupancyService.SetEventRecorder(eventRecorder{events: eventsSvc})
+				}
 			}
 		} else {
 			log.Info("Events service disabled")
@@ -692,7 +695,7 @@ func (d *daemon) Run() error {
 			return err
 		}
 		if eventsSvc != nil {
-			vacuumService.SetEventRecorder(vacuumEventRecorder{events: eventsSvc})
+			vacuumService.SetEventRecorder(eventRecorder{events: eventsSvc})
 		}
 		vacuumService.RegisterHandlers()
 

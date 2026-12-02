@@ -1,6 +1,6 @@
 # #917 Record occupancy changes and vacuum missions, bin and stuck events in events.db
 
-> Last updated: 2026-12-02. Phases 1-4 done (make test green, 243 s); phases 5-6 added by the owner, in progress.
+> Last updated: 2026-12-02. Phases 1-4 done (make test green, 243 s); phase 5 done; phase 6 (live test) in progress, see #917 comments.
 
 ## Goal
 
@@ -29,7 +29,7 @@ per-room duration thresholds and the alert thresholds. See #917 for the event ta
    a phone name or MAC), via an `EventRecorder` interface like the vacuum's. Done when tests show
    one event per transition and none for repeated sightings.
 4. ✅ Daemon wiring: one adapter for both recorders. `make test` green.
-5. Away signal and agenda dry run (owner, 2026-12-02, PR #927): `myhome/occupancy/away.go`
+5. ✅ Away signal and agenda dry run (owner, 2026-12-02, PR #927): `myhome/occupancy/away.go`
    publishes retained `myhome/occupancy/away` after `daemon.occupancy_away_after` (default 15 min)
    with no input change and no phone sighting, and records `occupancy.away_changed`; never away
    with no phone configured. `myhome/vacuum/agenda_dryrun.go` subscribes and records
@@ -38,6 +38,11 @@ per-room duration thresholds and the alert thresholds. See #917 for the event ta
    never interrupted (owner). No command is ever sent. Room selection stays with #918.
 6. Install the PR's package on the NAS (update timer disabled) and test live: injected away/back,
    a natural empty period, a UI and an app room clean, bin out and in.
+   - 2026-12-02: `0.14.0-64-gf024d731` installed, `myhome-update.timer` **disabled** (re-enable on
+     release). Injected away/back recorded correctly. Found and fixed: a phone with status
+     `offline` counted as seen because the box's `alive` is non-zero for every host (`4bb0ac5b`).
+   - Pending (owner): UI and app room cleans, bin out and in, injected away/back during a manual
+     clean, a natural empty period.
 
 ## Mission boundaries (heuristic, data decides)
 

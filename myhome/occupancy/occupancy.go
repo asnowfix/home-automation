@@ -310,8 +310,12 @@ func (s *Service) checkMobilePresence() {
 		hostNameLower := strings.ToLower(host.Name)
 		for _, devicePattern := range s.mobileDevices {
 			if strings.Contains(hostNameLower, strings.ToLower(devicePattern)) {
-				// Check if device is online (status="online" or alive > 0)
-				if strings.ToLower(host.Status) == "online" || host.Alive > 0 {
+				// Only status "online" counts. The box's "alive" is not a
+				// presence flag: it is non-zero for every host it lists,
+				// offline ones included (measured on the NAS 2026-12-02: 75 of
+				// 75 hosts, 4 of them offline), so "alive > 0" kept the house
+				// occupied as long as any phone had ever been listed.
+				if strings.EqualFold(host.Status, "online") {
 					s.log.Info("Mobile device detected online", "name", host.Name, "pattern", devicePattern, "ip", host.Ip, "mac", host.Mac, "status", host.Status, "alive", host.Alive)
 					s.lastMobileSeen.Store(time.Now().UnixNano())
 					s.occupied(CauseMobile, fmt.Sprintf("seen mobile: %s (%s) on %s", host.Name, host.Mac, time.Now().Format("2006-01-02 15:04:05")))

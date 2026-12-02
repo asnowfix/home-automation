@@ -166,11 +166,40 @@ Capture the KVS map before arm 2 and compare the packed value to the per-key val
 4. **KVS value limit.** The Go writer uses 253, from the docs, not from a device. The real
    value is about 150 characters, so this only matters if many fields are added.
 
+5. **Does a missing or failing `speed` read block the migration write?** As specified, the packed
+   value is written only if **every** per-key read returned a value, `speed` included, although
+   `speed` is not in the packed value. A device without a `speed` key therefore falls back at every
+   start and never migrates. Relaxing it to "every packed member read" is a one-line change
+   (`i < CONFIG_PACKED` in `cfgGot`'s failure branch). Not done: it is a behaviour decision.
+6. **Per-key values that contain a comma** (hand-edited garbage in a numeric key) would be copied into
+   the packed value as is, making its element count wrong; the next start would fall back and rewrite
+   it, every start. The CLI writer refuses such values; the script does not check, to save resident
+   bytes. Accepted unless you want the check.
+
 ## Status
 
 | part | state |
 |---|---|
 | design (this note) | done |
-| generator, script, CLI, tests | see the branch log |
+| generator (`packedKey`, `packVersion`, `noPack`), pool schema opted in | done, tests in `tools/genconfigschema/packed_test.go` |
+| `pool-pump.js` loader (`cfg*` functions, generated `CONFIG` block) | done, emulator tests in `internal/shelly/scripts/pool_pump_config_test.go` |
+| Go CLI (`setupDevice` packed write, `RemoveDevice`, `UpdateDevice`) | done, tests in `internal/myhome/shelly/script/pool_packed_test.go`; `purgeDevice` needed no change (prefix delete) |
+| docs (`configuration.md`, `pool-pump.md`) | done |
 | device measurement | not done (separate session on `development`) |
-| owner questions 1 to 3 | open |
+| owner questions 1 to 3, 5, 6 | open |
+
+### Minified size (same path as the upload command)
+
+`pkg/shelly/script.PrepareCode(src, true)`: tdewolff/minify, JS `Version: 2009`, then
+`downgradeTemplates`. Measured with a throwaway program, not committed.
+
+| build | minified bytes |
+|---|---|
+| `main` (4f0d0167) | 36714 (reproduces the recorded figure) |
+| this branch | 36339 |
+| delta | -375 |
+
+Minified bytes are not heap: PR #892 showed +474 B of named functions costing +630 B of peak. The
+resident code added here (`cfgSet`, `cfgDecode`, `cfgGotPacked`, `cfgGot`, `cfgReadNext`, `cfgFinish`,
+`loadConfig`, the `CL` object) is paid for in source by removing `CONFIG_SCHEMA` and the per-key
+closure, but whether the peak moves is exactly what the device measurement above must say.

@@ -73,6 +73,7 @@ func init() {
 	runCmd.PersistentFlags().BoolVar(&disableGen1Proxy, "disable-gen1-proxy", false, "Disable the Gen1 HTTP->MQTT proxy (mutually exclusive with --enable-gen1-proxy)")
 	runCmd.PersistentFlags().BoolVar(&options.Flags.EnableOccupancyService, "enable-occupancy-service", false, "Enable the occupancy service (auto-enabled with device manager)")
 	runCmd.PersistentFlags().BoolVar(&disableOccupancyService, "disable-occupancy-service", false, "Disable the occupancy service (mutually exclusive with --enable-occupancy-service)")
+	runCmd.PersistentFlags().DurationVar(&options.Flags.OccupancyAwayAfter, "occupancy-away-after", 15*time.Minute, "Time with no input change and no household phone seen before the house is considered away (0 disables the away signal)")
 	runCmd.PersistentFlags().BoolVar(&options.Flags.EnableTemperatureService, "enable-temperature-service", false, "Enable the temperature service (auto-enabled with device manager)")
 	runCmd.PersistentFlags().BoolVar(&disableTemperatureService, "disable-temperature-service", false, "Disable the temperature service (mutually exclusive with --enable-temperature-service)")
 	runCmd.PersistentFlags().BoolVar(&options.Flags.EnableElectricityService, "enable-electricity-service", false, "Enable the electricity pricing publisher (auto-enabled with device manager)")
@@ -194,6 +195,9 @@ var runCmd = &cobra.Command{
 		}
 		if v.IsSet("daemon.enable_occupancy_service") && !cmd.Flags().Changed("enable-occupancy-service") {
 			options.Flags.EnableOccupancyService = v.GetBool("daemon.enable_occupancy_service")
+		}
+		if v.IsSet("daemon.occupancy_away_after") && !cmd.Flags().Changed("occupancy-away-after") {
+			options.Flags.OccupancyAwayAfter = v.GetDuration("daemon.occupancy_away_after")
 		}
 		if v.IsSet("daemon.enable_temperature_service") && !cmd.Flags().Changed("enable-temperature-service") {
 			options.Flags.EnableTemperatureService = v.GetBool("daemon.enable_temperature_service")

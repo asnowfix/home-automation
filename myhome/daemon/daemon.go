@@ -260,7 +260,7 @@ func (d *daemon) Run() error {
 			12*time.Hour,
 			5*time.Minute,
 			[]string{"iPhone"},
-		)
+		).SetAwayAfter(options.Flags.OccupancyAwayAfter)
 
 		// Start Occupancy service
 		if err := d.occupancyService.Start(); err != nil {
@@ -696,6 +696,10 @@ func (d *daemon) Run() error {
 		}
 		if eventsSvc != nil {
 			vacuumService.SetEventRecorder(eventRecorder{events: eventsSvc})
+		}
+		// Agenda dry run (#917): record what the agenda would do on the away signal.
+		if err := vacuumService.WatchAway(d.ctx, mc, occupancy.AwayTopic); err != nil {
+			log.Error(err, "Vacuum agenda dry run: failed to watch the away signal")
 		}
 		vacuumService.RegisterHandlers()
 

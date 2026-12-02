@@ -21,8 +21,8 @@ const (
 	StuckEvent          = "vacuum.stuck"
 )
 
-// Mission outcomes, in vacuum.mission_ended. "interrupted" (stopped because
-// somebody came home) is reserved for the agenda scheduler (#919).
+// Mission outcomes, in vacuum.mission_ended. "interrupted" (an agenda mission
+// docked because somebody came home) is reserved for the scheduler (#919).
 const (
 	OutcomeDone    = "done"
 	OutcomeAborted = "aborted"

@@ -56,6 +56,7 @@ daemon:
   # Service Enablement
   enable_gen1_proxy: false
   enable_occupancy_service: false
+  occupancy_away_after: 15m
   enable_temperature_service: false
   
   # Device Manager
@@ -165,6 +166,15 @@ daemon:
 - Auto-enabled when using embedded broker
 - Flag: `--enable-occupancy-service` / `--disable-occupancy-service`
 - Env: `MYHOME_DAEMON_ENABLE_OCCUPANCY_SERVICE`
+
+**`occupancy_away_after`** (duration, default: `15m`)
+- Time with no Shelly input change and no household phone seen on the LAN before the house is considered **away**
+- Published retained on `myhome/occupancy/away` (`{"away":bool,"reason":"input|mobile|timeout"}`) and recorded as `occupancy.away_changed` in `events.db`
+- Separate from the 12 h occupancy window used by the notice service; the robot vacuum records what its agenda would do on it (dry run, #917) and never starts on it yet
+- With no household phone configured, the house is never away
+- Set to `0` to disable the away signal
+- Flag: `--occupancy-away-after`
+- Env: `MYHOME_DAEMON_OCCUPANCY_AWAY_AFTER`
 
 **`enable_temperature_service`** (bool, default: auto)
 - Enable temperature scheduling service (port 8890)

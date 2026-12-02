@@ -78,6 +78,7 @@ var Flags struct {
 	UiPort                      int
 	EnableGen1Proxy             bool
 	EnableOccupancyService      bool
+	OccupancyAwayAfter          time.Duration // --occupancy-away-after: quiet time before the house is "away" (#917); 0 disables
 	EnableTemperatureService    bool
 	EnableElectricityService    bool
 	ElectricityCheapIntervals   string  // "HH:MM-HH:MM[,HH:MM-HH:MM]", e.g. "23:15-07:15"

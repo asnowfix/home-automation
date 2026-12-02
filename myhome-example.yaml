@@ -142,6 +142,10 @@ daemon:
   
   # Enable occupancy service
   # enable_occupancy_service: true
+
+  # Quiet time (no input change, no household phone seen) before the house is
+  # "away" (retained on myhome/occupancy/away); 0 disables the away signal
+  # occupancy_away_after: 15m
   
   # Enable temperature service
   # enable_temperature_service: true

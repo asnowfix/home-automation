@@ -64,6 +64,11 @@ type Service struct {
 	mu        sync.Mutex    // guards the fields below
 	recorder  EventRecorder // optional: records occupancy.changed (#917)
 	published *bool         // last occupancy published by this process; nil before the first
+
+	awayAfter time.Duration // see away.go; 0 disables the away signal
+	awayTimer *time.Timer
+	awayGen   uint64 // generation of awayTimer, so a superseded timer does nothing
+	away      *bool  // current away signal; nil before the first
 }
 
 // ChangedEvent is recorded in events.db each time the published occupancy
@@ -134,6 +139,7 @@ func NewService(ctx context.Context, log logr.Logger, mc mqttclient.Client, wind
 		lastSeenWindow:   window,
 		mobilePollPeriod: mobilePollPeriod,
 		mobileDevices:    mobileDevices,
+		awayAfter:        DefaultAwayAfter,
 	}
 	return s
 }
@@ -167,11 +173,18 @@ func (s *Service) Start() error {
 	// Start mobile device presence polling
 	go s.pollMobilePresence()
 
+	s.startAway()
+
 	go func() {
 		<-s.ctx.Done()
 		if s.lastSeenTimer != nil {
 			s.lastSeenTimer.Stop()
 		}
+		s.mu.Lock()
+		if s.awayTimer != nil {
+			s.awayTimer.Stop()
+		}
+		s.mu.Unlock()
 	}()
 
 	s.log.Info("Occupancy service started", "lastSeenWindow", s.lastSeenWindow, "mobilePollPeriod", s.mobilePollPeriod, "mobileDevices", s.mobileDevices)
@@ -201,6 +214,7 @@ func (s *Service) occupied(cause, reason string) {
 	}
 	s.mc.Publish(s.ctx, "myhome/occupancy", b, mqtt.AtLeastOnce, true /*retain*/, "myhome/occupancy")
 	s.changed(true, cause)
+	s.activity(cause)
 
 	s.lastSeenTime.Store(time.Now().UnixNano())
 	s.lastSeenTimer = time.AfterFunc(s.lastSeenWindow, func() {

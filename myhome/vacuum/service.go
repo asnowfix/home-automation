@@ -121,6 +121,7 @@ type Service struct {
 	robots map[string]*robot // by BLID
 
 	recorder EventRecorder // optional; guarded by mu
+	away     *bool         // last away signal seen by the agenda dry run; guarded by mu
 
 	bridge *bridge // nil unless Config.Bridge; set once in start
 

@@ -97,6 +97,7 @@ type robot struct {
 
 	watchers   map[chan myhome.VacuumStatus]struct{} // room cleans watching for an immediate abort
 	interrupts int                                   // stop/pause/resume/dock commands sent; a change cancels a retry
+	missions   missionTracker                        // mission, bin and stuck events (#917); guarded by Service.mu
 }
 
 // cloudMaps reads the robot's maps from the iRobot cloud; *cloud.Client in production.
@@ -335,6 +336,7 @@ func (s *Service) onStatus(r *robot, st roomba.Status) {
 	s.mu.Lock()
 	prev := r.status
 	r.status = &vs
+	tracked := r.missions.observe(st, time.Now())
 	for ch := range r.watchers {
 		select {
 		case ch <- vs:
@@ -343,6 +345,7 @@ func (s *Service) onStatus(r *robot, st roomba.Status) {
 	}
 	s.mu.Unlock()
 	s.notifyBridge(false)
+	s.recordTracked(r, tracked)
 
 	if prev == nil || prev.Phase != vs.Phase || prev.Error != vs.Error || prev.BinFull != vs.BinFull {
 		s.log.Info("Robot state", "robot", r.rec.Name, "phase", vs.Phase, "cycle", vs.Cycle,

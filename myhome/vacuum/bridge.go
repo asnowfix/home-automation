@@ -413,6 +413,7 @@ func (b *bridge) dispatch(c BridgeCommand) error {
 		if err != nil {
 			return err
 		}
+		b.s.noteStart(b.r)
 		return cl.CleanRegions(ctx, roomba.Map{ID: c.PmapID, Version: c.MapVersion}, c.Regions)
 	}
 	return fmt.Errorf("unknown command %q", strings.TrimSpace(c.Cmd))

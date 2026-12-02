@@ -103,6 +103,9 @@ func (s *Service) Command(ctx context.Context, sel, cmd string) (*myhome.VacuumO
 		r.interrupts++
 		s.mu.Unlock()
 	}
+	if cmd == roomba.CmdStart {
+		s.noteStart(r)
+	}
 	if err := c.Command(ctx, cmd, nil); err != nil {
 		return nil, err
 	}

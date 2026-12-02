@@ -41,7 +41,7 @@ func main() {
 			fmt.Fprintf(os.Stderr, "genconfigschema: regenerating %s: %v\n", *jsPath, err)
 			os.Exit(1)
 		}
-		fmt.Printf("genconfigschema: regenerated CONFIG_SCHEMA block(s) in %s from %s\n", *jsPath, *schemaPath)
+		fmt.Printf("genconfigschema: regenerated %s block(s) in %s from %s\n", jsBlockTag(schema), *jsPath, *schemaPath)
 	}
 
 	if *goPath != "" {
@@ -85,13 +85,18 @@ func regenerateJS(schema *Schema, jsPath string) error {
 	}
 	src := string(buf)
 
-	configBlock, err := GenerateJSConfigSchema(schema)
-	if err != nil {
-		return fmt.Errorf("generating CONFIG_SCHEMA: %w", err)
+	gen := GenerateJSConfigSchema
+	if schema.Packed() {
+		gen = GenerateJSPackedConfig
 	}
-	src, err = InjectBlock(src, "CONFIG_SCHEMA", configBlock)
+	tag := jsBlockTag(schema)
+	configBlock, err := gen(schema)
 	if err != nil {
-		return fmt.Errorf("injecting CONFIG_SCHEMA: %w", err)
+		return fmt.Errorf("generating %s: %w", tag, err)
+	}
+	src, err = InjectBlock(src, tag, configBlock)
+	if err != nil {
+		return fmt.Errorf("injecting %s: %w", tag, err)
 	}
 
 	if len(schema.ZoneFields) > 0 {

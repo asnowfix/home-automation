@@ -33,159 +33,64 @@ var SCRIPT_NAME = "pool-pump";
 var CONFIG_KEY_PREFIX = "script/" + SCRIPT_NAME + "/";
 var SCRIPT_PREFIX = "[" + SCRIPT_NAME + "] ";
 
-// Configuration schema
+// Configuration (#864 row 4): runtime defaults plus the packed-value layout.
 // Both Pro3 and Pro1 run this same script with shared KVS configuration
 // Script compares preferred_device_id against its own device ID to decide if it should run
-// >>> GENERATED: CONFIG_SCHEMA (source: schema JSON; regenerate via `make generate` — DO NOT EDIT BY HAND) >>>
-var CONFIG_SCHEMA = {
+// >>> GENERATED: CONFIG (source: schema JSON; regenerate via `make generate` — DO NOT EDIT BY HAND) >>>
+var CONFIG = {
   // Enable logging when true
-  enableLogging: {
-    key: "logging",
-    default: true,
-    type: "boolean"
-  },
-  // MQTT topic prefix (written by CLI, not used by script)
-  mqttTopicPrefix: {
-    key: "mqtt-topic",
-    default: "pool/pump",
-    type: "string",
-    cliOnly: true
-  },
+  enableLogging: true,
   // Speed: 'eco', 'day', 'max', 'max'. Maps to switches based on device capabilities
-  preferredSpeed: {
-    key: "speed",
-    default: "eco",
-    type: "string"
-  },
+  preferredSpeed: "eco",
   // Pro3 switch ID for eco/low speed (0, 1, or 2)
-  ecoSpeed: {
-    key: "eco-speed",
-    default: 2,
-    type: "number"
-  },
+  ecoSpeed: 2,
   // Pro3 switch ID for day speed (0, 1, or 2)
-  daySpeed: {
-    key: "day-speed",
-    default: 1,
-    type: "number"
-  },
+  daySpeed: 1,
   // Pro3 switch ID for max speed (0, 1, or 2)
-  maxSpeed: {
-    key: "max-speed",
-    default: 0,
-    type: "number"
-  },
-  // Night run duration in ms (written by CLI, not used by script)
-  nightRunDurationMs: {
-    key: "night-duration",
-    default: 3600000,
-    type: "number",
-    cliOnly: true
-  },
+  maxSpeed: 0,
   // Temperature threshold (°C) for summer mode (day schedule)
-  temperatureThreshold: {
-    key: "temp-threshold",
-    default: 20,
-    type: "number"
-  },
+  temperatureThreshold: 20,
   // Pool volume in m³
-  poolVolume: {
-    key: "pool-volume",
-    default: 46,
-    type: "number"
-  },
+  poolVolume: 46,
   // Daily turnover target (number of full pool volumes to filter per day)
-  turnover: {
-    key: "turnover",
-    default: 5,
-    type: "number"
-  },
+  turnover: 5,
   // Pump max flow rate in m³/h at max RPM
-  maxFlowRate: {
-    key: "max-flow-rate",
-    default: 31,
-    type: "number"
-  },
+  maxFlowRate: 31,
   // Pump rated max RPM
-  maxRpm: {
-    key: "max-rpm",
-    default: 2900,
-    type: "number"
-  },
+  maxRpm: 2900,
   // Variator RPM setting for eco speed
-  ecoRpm: {
-    key: "eco-rpm",
-    default: 2000,
-    type: "number"
-  },
+  ecoRpm: 2000,
   // Variator RPM setting for day speed
-  dayRpm: {
-    key: "day-rpm",
-    default: 2600,
-    type: "number"
-  },
+  dayRpm: 2600,
   // Temperature (°C) at which run time reaches one full turnover
-  maxTemp: {
-    key: "max-temp",
-    default: 35,
-    type: "number"
-  },
+  maxTemp: 35,
   // Enable solar-driven start/stop via the daemon's solar-available MQTT event
-  solarEnabled: {
-    key: "solar-enabled",
-    default: false,
-    type: "boolean"
-  },
+  solarEnabled: false,
   // Available solar power (W) required to trigger a solar start
-  solarStartThresholdW: {
-    key: "solar-start-w",
-    default: 500,
-    type: "number"
-  },
+  solarStartThresholdW: 500,
   // Available solar power (W) below which a solar-driven run stops
-  solarStopThresholdW: {
-    key: "solar-stop-w",
-    default: 200,
-    type: "number"
-  },
+  solarStopThresholdW: 200,
   // Solar must hold above start threshold this long (ms) before starting
-  solarStartDelayMs: {
-    key: "solar-start-delay",
-    default: 300000,
-    type: "number"
-  },
+  solarStartDelayMs: 300000,
   // Solar must hold below stop threshold this long (ms) before stopping
-  solarStopDelayMs: {
-    key: "solar-stop-delay",
-    default: 600000,
-    type: "number"
-  },
+  solarStopDelayMs: 600000,
   // Soft-stop target (pool volumes/day); solar keeps running past this while solar remains available
-  solarMinTurnover: {
-    key: "solar-min-turnover",
-    default: 5,
-    type: "number"
-  },
+  solarMinTurnover: 5,
   // Hard ceiling (pool volumes/day); pump always stops (and won't solar-start) once reached
-  solarMaxTurnover: {
-    key: "solar-max-turnover",
-    default: 7,
-    type: "number"
-  },
+  solarMaxTurnover: 7,
   // Treat myhome/energy/solar/available as stale (fall back to schedule only) after this long (ms) without a message
-  solarStaleMs: {
-    key: "solar-stale-ms",
-    default: 300000,
-    type: "number"
-  },
+  solarStaleMs: 300000,
   // How long a manual override (button press, or an out-of-band switch change) holds the pump against the schedule/solar policy (ms)
-  overrideMs: {
-    key: "override-ms",
-    default: 7200000,
-    type: "number"
-  }
+  overrideMs: 7200000
 };
-// <<< GENERATED: CONFIG_SCHEMA <<<
+// Load order: the first CONFIG_PACKED names are the packed value's elements 1..N
+// (element 0 is the version); the rest are read from their own KVS keys.
+var CONFIG_FIELDS = "enableLogging,ecoSpeed,daySpeed,maxSpeed,temperatureThreshold,poolVolume,turnover,maxFlowRate,maxRpm,ecoRpm,dayRpm,maxTemp,solarEnabled,solarStartThresholdW,solarStopThresholdW,solarStartDelayMs,solarStopDelayMs,solarMinTurnover,solarMaxTurnover,solarStaleMs,overrideMs,preferredSpeed";
+var CONFIG_KEYS = "logging,eco-speed,day-speed,max-speed,temp-threshold,pool-volume,turnover,max-flow-rate,max-rpm,eco-rpm,day-rpm,max-temp,solar-enabled,solar-start-w,solar-stop-w,solar-start-delay,solar-stop-delay,solar-min-turnover,solar-max-turnover,solar-stale-ms,override-ms,speed";
+var CONFIG_PACKED = 21;
+var CONFIG_PACK_VERSION = "1";
+var CONFIG_PACKED_KEY = "config";
+// <<< GENERATED: CONFIG <<<
 
 // Component names by device type (inputs are static; switch names are built
 // dynamically from CONFIG speed mapping — see buildSwitchNames)
@@ -220,144 +125,124 @@ function buildSwitchNames() {
   return [];
 }
 
-// Runtime configuration values (initialized from defaults)
-var CONFIG = {};
+// Load configuration from KVS: one packed value (CONFIG_PACKED_KEY), then the
+// fields it does not hold; or, when the packed value is absent or unusable,
+// every field from its own KVS key, after which the packed value is written
+// (only if every read returned a value). CL is the load state, nulled at the end.
+var CL = null;
 
-// Initialize CONFIG with defaults immediately so logging works.
-// (initConfig() inlined -- single call site, measure/inline-single-callsite.)
-for (var initConfigKey in CONFIG_SCHEMA) {
-  CONFIG[initConfigKey] = CONFIG_SCHEMA[initConfigKey].default;
+// Apply one KVS string to CONFIG[name]; the type comes from the default.
+// A non-numeric string keeps the default.
+function cfgSet(name, s) {
+  var t = typeof CONFIG[name];
+  if (t === "boolean") {
+    CONFIG[name] = s === "true";
+  } else if (t === "number") {
+    var n = Number(s);
+    if (!isNaN(n)) CONFIG[name] = n;
+  } else {
+    CONFIG[name] = s;
+  }
 }
 
-// Load configuration from KVS and validate required fields
+// Decode "<version>,<v1>,...,<vN>". Nothing is applied unless the version
+// matches and the element count is exactly 1+N.
+function cfgDecode(v) {
+  var p = v.split(",");
+  if (p.length !== CONFIG_PACKED + 1 || p[0] !== CONFIG_PACK_VERSION) return false;
+  for (var j = 0; j < CONFIG_PACKED; j++) cfgSet(CL.n[j], p[j + 1]);
+  return true;
+}
+
+function cfgGotPacked(result, err) {
+  if (!err && result && typeof result.value === "string" && cfgDecode(result.value)) {
+    CL.i = CONFIG_PACKED;
+    CL.p = null;
+  }
+  queueTask(cfgReadNext);
+}
+
+function cfgGot(result, err, msg, i) {
+  if (!err && result && ("value" in result) && result.value !== null && result.value !== "") {
+    var s = String(result.value);
+    cfgSet(CL.n[i], s);
+    if (CL.p !== null && i < CONFIG_PACKED) CL.p += "," + s;
+  } else {
+    log("WARNING: KVS.Get failed for", CL.k[i], ":", err, "- using default");
+    CL.ok = false;
+  }
+  queueTask(cfgReadNext);
+}
+
+function cfgReadNext() {
+  if (CL.i < CL.n.length) {
+    var i = CL.i++;
+    Shelly.call("KVS.Get", {key: CONFIG_KEY_PREFIX + CL.k[i]}, cfgGot, i);
+    return;
+  }
+  cfgFinish();
+}
+
+function cfgFinish() {
+  var callback = CL.cb;
+  // Migration: write the packed value only if every per-key read had a value,
+  // so a transient read error is never made permanent. Fire-and-forget.
+  if (CL.p !== null && CL.ok) storeValue(CONFIG_PACKED_KEY, CL.p);
+  CL = null;
+  // Names and keys are only needed during the load
+  CONFIG_FIELDS = null;
+  CONFIG_KEYS = null;
+
+  // Enumerate available outputs and inputs
+  var availableOutputs = [];
+  for (var oi = 0; oi < 4; oi++) {
+    var swSt = Shelly.getComponentStatus("switch:" + oi);
+    if (swSt && ("output" in swSt)) {
+      availableOutputs.push(oi);
+    }
+  }
+  STATE.outputs = availableOutputs;
+
+  var availableInputs = [];
+  for (var ii = 0; ii < 4; ii++) {
+    var inSt = Shelly.getComponentStatus("input:" + ii);
+    if (inSt && ("state" in inSt)) {
+      availableInputs.push(ii);
+    }
+  }
+  STATE.inputs = availableInputs;
+
+  // Detect device type based on switch count
+  if (availableOutputs.length >= 3) {
+    STATE.deviceType = "pro3";
+    log("Detected device type: Pro3 (3 switches)");
+  } else if (availableOutputs.length === 1) {
+    STATE.deviceType = "pro1";
+    log("Detected device type: Pro1 (1 switch)");
+  } else {
+    STATE.deviceType = "unknown";
+    log("WARNING: Could not detect device type");
+  }
+  log("Switches:", availableOutputs, "Inputs:", availableInputs);
+
+  // Cache my device ID
+  var deviceInfo = Shelly.getDeviceInfo();
+  if (deviceInfo && deviceInfo.id) {
+  } else {
+    log("ERROR: Could not get device ID");
+    callback(false);
+    return;
+  }
+
+  log("Configuration loaded successfully");
+  callback(true);
+}
+
 function loadConfig(callback) {
   log("Loading configuration from KVS...");
-  
-  var missingRequired = [];
-  var configKeys = [];
-  
-  // Build array of config keys to load (skip cliOnly — written by CLI, not needed at runtime)
-  for (var key in CONFIG_SCHEMA) {
-    if (!CONFIG_SCHEMA[key].cliOnly) {
-      configKeys.push(key);
-    }
-  }
-  
-  var keyIndex = 0;
-  
-  // Process one key at a time using task queue
-  function loadNextKey() {
-    if (keyIndex >= configKeys.length) {
-      // All keys loaded, validate
-      if (missingRequired.length > 0) {
-        log("ERROR: Missing required configuration:");
-        for (var i = 0; i < missingRequired.length; i++) {
-          log("  -", missingRequired[i]);
-        }
-        log("Script cannot start without required configuration.");
-        log("Please run: ctl pool setup <device>");
-        callback(false);
-        return;
-      }
-
-      // Enumerate available outputs and inputs
-      var availableOutputs = [];
-      for (var oi = 0; oi < 4; oi++) {
-        var swSt = Shelly.getComponentStatus("switch:" + oi);
-        if (swSt && ("output" in swSt)) {
-          availableOutputs.push(oi);
-        }
-      }
-      STATE.outputs = availableOutputs;
-
-      var availableInputs = [];
-      for (var ii = 0; ii < 4; ii++) {
-        var inSt = Shelly.getComponentStatus("input:" + ii);
-        if (inSt && ("state" in inSt)) {
-          availableInputs.push(ii);
-        }
-      }
-      STATE.inputs = availableInputs;
-
-      // Detect device type based on switch count
-      if (availableOutputs.length >= 3) {
-        STATE.deviceType = "pro3";
-        log("Detected device type: Pro3 (3 switches)");
-      } else if (availableOutputs.length === 1) {
-        STATE.deviceType = "pro1";
-        log("Detected device type: Pro1 (1 switch)");
-      } else {
-        STATE.deviceType = "unknown";
-        log("WARNING: Could not detect device type");
-      }
-      log("Switches:", availableOutputs, "Inputs:", availableInputs);
-
-      // Cache my device ID
-      var deviceInfo = Shelly.getDeviceInfo();
-      if (deviceInfo && deviceInfo.id) {
-      } else {
-        log("ERROR: Could not get device ID");
-        callback(false);
-        return;
-      }
-
-      log("Configuration loaded successfully");
-      // Free schema object — only needed during KVS loading, not at runtime
-      CONFIG_SCHEMA = null;
-      callback(true);
-      return;
-    }
-    
-    var key = configKeys[keyIndex];
-    var schema = CONFIG_SCHEMA[key];
-    var kvsKey = CONFIG_KEY_PREFIX + schema.key;
-    keyIndex++;
-    
-    // Load from KVS asynchronously
-    Shelly.call("KVS.Get", {key: kvsKey}, function(result, err) {
-      if (err) {
-        log("WARNING: KVS.Get failed for", kvsKey, ":", err, "- using default");
-        CONFIG[key] = schema.default;
-        if (schema.required && CONFIG[key] === null) {
-          missingRequired.push(key + " (" + kvsKey + ") - KVS error: " + err);
-        }
-        queueTask(loadNextKey);
-        return;
-      }
-
-      if (result && ("value" in result) && result.value !== null && result.value !== "") {
-        var value = result.value;
-        
-        // Parse value based on type
-        if (schema.type === "boolean") {
-          CONFIG[key] = value === "true" || value === true;
-        } else if (schema.type === "number") {
-          var num = Number(value);
-          if (!isNaN(num)) {
-            CONFIG[key] = num;
-          } else {
-            log("WARNING: Invalid number for", key, ":", value);
-            CONFIG[key] = schema.default;
-          }
-        } else {
-          CONFIG[key] = value;
-        }
-      } else {
-        // Use default
-        CONFIG[key] = schema.default;
-        
-        // Check if required
-        if (schema.required && CONFIG[key] === null) {
-          missingRequired.push(key + " (" + kvsKey + ")");
-        }
-      }
-      
-      // Queue next key
-      queueTask(loadNextKey);
-    });
-  }
-  
-  loadNextKey();
+  // p: the packed value being rebuilt (null when it was read instead)
+  CL = {cb: callback, i: 0, ok: true, p: CONFIG_PACK_VERSION, n: CONFIG_FIELDS.split(","), k: CONFIG_KEYS.split(",")};
+  Shelly.call("KVS.Get", {key: CONFIG_KEY_PREFIX + CONFIG_PACKED_KEY}, cfgGotPacked);
 }
 
 

@@ -21,3 +21,11 @@ Append-only log. Design: `docs/pool-pump-config-merge-864.md`.
   field is `required` (grep), so the missingRequired logic is gone. Existing scripts package tests pass
   (34.6s) after updating the static KVS-key-length test to read CONFIG_KEYS.
 - Minified size after script change: 36339 B (main: 36714 B), -375 B.
+- Go side (internal/myhome/shelly/script/pool.go): `poolKVSConfig(opts)` extracted from setupDevice,
+  `packPoolConfig` builds the value from the same strings (refuses a missing/empty field, a separator in a
+  value, > PoolPackedMaxLen). setupDevice writes the packed key after the per-key writes, before the
+  upload. RemoveDevice deletes it. UpdateDevice treats it as known. `purgeDevice` already deletes every
+  key with prefix `script/pool-pump`, which covers `script/pool-pump/config`: no change needed.
+  Tests: pool_packed_test.go (value, refusals, length boundary, contract with the JS block).
+- Generator tests: packed_test.go (field sets, JS/Go output, validation refusals, garden regenerates
+  byte-identical, pool-pump.js block up to date, field order pinned to packVersion).

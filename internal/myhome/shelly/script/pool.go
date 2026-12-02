@@ -3,6 +3,7 @@ package script
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -122,11 +123,10 @@ func (s *PoolService) Setup(ctx context.Context, opts SetupOptions) error {
 	return nil
 }
 
-func (s *PoolService) setupDevice(ctx context.Context, via types.Channel, sd *shelly.Device, deviceID string, opts SetupOptions) error {
-	s.log.Info("Setting up device", "device", sd.Name(), "id", deviceID)
-
-	// All devices get the same KVS configuration
-	kvsConfig := map[string]string{
+// poolKVSConfig returns the per-key KVS values every pool device gets (full
+// KVS key -> value), in the exact strings the script parses.
+func poolKVSConfig(opts SetupOptions) map[string]string {
+	return map[string]string{
 		PoolKVSKeys["enable_logging"]:        "true",
 		PoolKVSKeys["mqtt_topic_prefix"]:     "pool/pump",
 		PoolKVSKeys["preferred_speed"]:       opts.PreferredSpeed,
@@ -156,6 +156,44 @@ func (s *PoolService) setupDevice(ctx context.Context, via types.Channel, sd *sh
 		// Manual override (#476)
 		PoolKVSKeys["override_ms"]: fmt.Sprintf("%d", opts.OverrideMs),
 	}
+}
+
+// packPoolConfig builds the packed config value (#864 row 4) from the per-key
+// strings in kvsConfig: "<version>,<v1>,...,<vN>" in PoolPackedFields order.
+// Built from the same strings as the per-key writes, so the script decodes
+// exactly what it would have read key by key. It refuses a field with no
+// per-key value, a value containing the separator, and a result longer than
+// PoolPackedMaxLen.
+func packPoolConfig(kvsConfig map[string]string) (string, error) {
+	parts := make([]string, 0, len(PoolPackedFields)+1)
+	parts = append(parts, strconv.Itoa(PoolPackVersion))
+	for _, name := range PoolPackedFields {
+		key := PoolKVSKeys[name]
+		v, ok := kvsConfig[key]
+		if !ok || v == "" {
+			return "", fmt.Errorf("packed config field %q (%s) has no value", name, key)
+		}
+		if strings.Contains(v, ",") {
+			return "", fmt.Errorf("packed config field %q has a value containing the separator: %q", name, v)
+		}
+		parts = append(parts, v)
+	}
+	packed := strings.Join(parts, ",")
+	if len(packed) > PoolPackedMaxLen {
+		return "", fmt.Errorf("packed config is %d chars, over the %d-char KVS value limit", len(packed), PoolPackedMaxLen)
+	}
+	return packed, nil
+}
+
+func (s *PoolService) setupDevice(ctx context.Context, via types.Channel, sd *shelly.Device, deviceID string, opts SetupOptions) error {
+	s.log.Info("Setting up device", "device", sd.Name(), "id", deviceID)
+
+	// All devices get the same KVS configuration
+	kvsConfig := poolKVSConfig(opts)
+	packed, err := packPoolConfig(kvsConfig)
+	if err != nil {
+		return fmt.Errorf("building packed config: %w", err)
+	}
 
 	// Set KVS configuration values with delays to avoid overloading device
 	fmt.Printf("  → Configuring %s (%d settings)...\n", sd.Name(), len(kvsConfig))
@@ -166,6 +204,14 @@ func (s *PoolService) setupDevice(ctx context.Context, via types.Channel, sd *sh
 		s.log.V(1).Info("Set KVS value", "key", key, "value", value)
 		time.Sleep(500 * time.Millisecond) // Increased delay for device stability
 	}
+
+	// The packed value goes LAST: a setup that fails halfway leaves no packed
+	// value, and the script falls back to the per-key values (#864 row 4).
+	if _, err := kvs.SetKeyValue(ctx, s.log, via, sd, PoolPackedKVSKey, packed); err != nil {
+		return fmt.Errorf("failed to set KVS key %s: %w", PoolPackedKVSKey, err)
+	}
+	s.log.V(1).Info("Set KVS value", "key", PoolPackedKVSKey, "value", packed)
+	time.Sleep(500 * time.Millisecond)
 
 	// Additional pause after KVS operations
 	time.Sleep(1 * time.Second)
@@ -585,10 +631,11 @@ func (s *PoolService) UpdateDevice(ctx context.Context, via types.Channel, sd *s
 	}
 
 	// Build the complete set of expected script/pool-pump/* keys
-	knownKeys := make(map[string]bool, len(PoolKVSKeys)+len(knownPoolPumpStateKeys))
+	knownKeys := make(map[string]bool, len(PoolKVSKeys)+len(knownPoolPumpStateKeys)+1)
 	for _, v := range PoolKVSKeys {
 		knownKeys[v] = true
 	}
+	knownKeys[PoolPackedKVSKey] = true
 	for _, k := range knownPoolPumpStateKeys {
 		knownKeys[k] = true
 	}
@@ -876,6 +923,7 @@ func (s *PoolService) RemoveDevice(ctx context.Context, via types.Channel, sd *s
 		PoolKVSKeys["solar_max_turnover"],
 		PoolKVSKeys["solar_stale_ms"],
 		PoolKVSKeys["override_ms"],
+		PoolPackedKVSKey,
 	}
 
 	for _, key := range kvsKeys {

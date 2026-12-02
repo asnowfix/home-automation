@@ -76,15 +76,24 @@ func main() {
 	}
 }
 
-// regenerateJS rewrites the CONFIG_SCHEMA block (and ZONE_KEY_SPECS block,
-// if the schema has zoneFields) in place inside the file at jsPath.
+// regenerateJS rewrites the CONFIG_SCHEMA block (or the CONFIG block of a
+// packed schema, #864) and ZONE_KEY_SPECS block (if the schema has
+// zoneFields) in place inside the file at jsPath.
 func regenerateJS(schema *Schema, jsPath string) error {
 	buf, err := os.ReadFile(jsPath)
 	if err != nil {
 		return fmt.Errorf("reading %s: %w", jsPath, err)
 	}
-	src := string(buf)
+	src, err := regenerateJSSource(schema, string(buf))
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(jsPath, []byte(src), 0o644)
+}
 
+// regenerateJSSource returns src with the schema's generated block(s)
+// replaced; everything outside the markers is untouched.
+func regenerateJSSource(schema *Schema, src string) (string, error) {
 	gen := GenerateJSConfigSchema
 	if schema.Packed() {
 		gen = GenerateJSPackedConfig
@@ -92,23 +101,22 @@ func regenerateJS(schema *Schema, jsPath string) error {
 	tag := jsBlockTag(schema)
 	configBlock, err := gen(schema)
 	if err != nil {
-		return fmt.Errorf("generating %s: %w", tag, err)
+		return "", fmt.Errorf("generating %s: %w", tag, err)
 	}
 	src, err = InjectBlock(src, tag, configBlock)
 	if err != nil {
-		return fmt.Errorf("injecting %s: %w", tag, err)
+		return "", fmt.Errorf("injecting %s: %w", tag, err)
 	}
 
 	if len(schema.ZoneFields) > 0 {
 		zoneBlock, err := GenerateJSZoneKeySpecs(schema)
 		if err != nil {
-			return fmt.Errorf("generating ZONE_KEY_SPECS: %w", err)
+			return "", fmt.Errorf("generating ZONE_KEY_SPECS: %w", err)
 		}
 		src, err = InjectBlock(src, "ZONE_KEY_SPECS", zoneBlock)
 		if err != nil {
-			return fmt.Errorf("injecting ZONE_KEY_SPECS: %w", err)
+			return "", fmt.Errorf("injecting ZONE_KEY_SPECS: %w", err)
 		}
 	}
-
-	return os.WriteFile(jsPath, []byte(src), 0o644)
+	return src, nil
 }

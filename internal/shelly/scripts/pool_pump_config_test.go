@@ -212,7 +212,9 @@ func TestPoolPumpConfig_MigrationRoundTripsToTwoGets(t *testing.T) {
 
 func TestPoolPumpConfig_MissingPerKeyUsesDefaultAndDoesNotWrite(t *testing.T) {
 	t.Parallel()
-	for _, missing := range []string{"override-ms", "speed", "logging"} {
+	// A missing packed member blocks the migration write; a missing speed
+	// (not a packed member) keeps its default and still allows it.
+	for _, missing := range []string{"override-ms", "logging", "speed"} {
 		missing := missing
 		t.Run(missing, func(t *testing.T) {
 			t.Parallel()
@@ -231,8 +233,13 @@ func TestPoolPumpConfig_MissingPerKeyUsesDefaultAndDoesNotWrite(t *testing.T) {
 				want["enableLogging"] = true
 			}
 			assertConfig(t, res.Config, want)
-			if v, ok := ds.KVSString(cfgPackedKey); ok {
-				t.Errorf("packed value written despite a missing per-key read: %q", v)
+			v, written := ds.KVSString(cfgPackedKey)
+			if missing == "speed" {
+				if v != cfgPacked {
+					t.Errorf("packed value after a missing speed = %q (written=%v), want %q", v, written, cfgPacked)
+				}
+			} else if written {
+				t.Errorf("packed value written despite a missing packed member: %q", v)
 			}
 		})
 	}

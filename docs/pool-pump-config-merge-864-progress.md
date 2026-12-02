@@ -41,3 +41,8 @@ Append-only log. Design: `docs/pool-pump-config-merge-864.md`.
 - Noticed, NOT changed (out of scope): RemoveDevice looks up PoolKVSKeys["mid_speed"], ["high_speed"],
   ["grace_delay_ms"], ["preferred_device_id"], ["pro3_device_id"], ["pro1_device_id"], ["mid_rpm"],
   ["high_rpm"], none of which are in the schema, so it calls DeleteKey with "" for them.
+- Fix (requested by the spec author): `cfgGot` now clears `CL.ok` only when `i < CONFIG_PACKED`, so a
+  missing/failed `speed` keeps its default and still allows the migration write. Emulator test updated
+  (missing speed -> default and packed value written, equal to cfgPacked; missing override-ms/logging
+  still no write). Open question 5 removed from the note. `go test ./internal/shelly/scripts/` ok (33.6s).
+  Minified size now 36358 B (main 36714, delta -356).

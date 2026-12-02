@@ -169,7 +169,8 @@ function cfgGot(result, err, msg, i) {
     if (CL.p !== null && i < CONFIG_PACKED) CL.p += "," + s;
   } else {
     log("WARNING: KVS.Get failed for", CL.k[i], ":", err, "- using default");
-    CL.ok = false;
+    // Only a packed member blocks the migration write: speed is not in it.
+    if (i < CONFIG_PACKED) CL.ok = false;
   }
   queueTask(cfgReadNext);
 }

@@ -29,3 +29,15 @@ Append-only log. Design: `docs/pool-pump-config-merge-864.md`.
   Tests: pool_packed_test.go (value, refusals, length boundary, contract with the JS block).
 - Generator tests: packed_test.go (field sets, JS/Go output, validation refusals, garden regenerates
   byte-identical, pool-pump.js block up to date, field order pinned to packVersion).
+- Emulator tests (pool_pump_config_test.go): a probe prepended/appended to the script source counts
+  KVS.Get keys and dumps CONFIG. Cases: packed present (2 gets, CONFIG decoded, stale per-key ignored,
+  packed unchanged); fallback writes the packed value equal to the per-key strings; migration then second
+  boot is 2 gets; missing per-key (override-ms, speed, logging) -> default, no write; other version / too
+  few / too many / empty / garbage -> fallback and rebuild; NaN element keeps its default. Mutation check:
+  disabling the version check and the write guard made 2 of the tests fail.
+- Docs: configuration.md (hand edits: delete the packed key and restart the script), pool-pump.md note.
+- Final minified size: 36339 B vs main 36714 B (-375 B). Recorded in the note's Status section.
+- Added open questions 5 (speed read failure blocks migration) and 6 (comma in a hand-edited value).
+- Noticed, NOT changed (out of scope): RemoveDevice looks up PoolKVSKeys["mid_speed"], ["high_speed"],
+  ["grace_delay_ms"], ["preferred_device_id"], ["pro3_device_id"], ["pro1_device_id"], ["mid_rpm"],
+  ["high_rpm"], none of which are in the schema, so it calls DeleteKey with "" for them.

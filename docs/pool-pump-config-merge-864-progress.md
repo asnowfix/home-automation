@@ -46,3 +46,8 @@ Append-only log. Design: `docs/pool-pump-config-merge-864.md`.
   (missing speed -> default and packed value written, equal to cfgPacked; missing override-ms/logging
   still no write). Open question 5 removed from the note. `go test ./internal/shelly/scripts/` ok (33.6s).
   Minified size now 36358 B (main 36714, delta -356).
+- Device crash 2026-12-02 (stack overflow at start-up on the migration boot). Cause confirmed by emulator
+  frame counts at the first log() in enforceOutputState: main 25, 3b16e9fa 26 (migration and packed boots),
+  i.e. cfgReadNext calling cfgFinish synchronously added one frame. Fix: queueTask(cfgFinish) -> 25/25.
+  Regression test pool_pump_depth_test.go pins 25; it fails (26) with the old line (checked). Package tests
+  ok (44s). Minified 36367 B (main 36714, delta -347). Verified only by frame counts, not on a device.

@@ -930,7 +930,7 @@ func settlePoolPumpTaskQueue(t *testing.T) {
 // === Runtime/turnover tracking (#402) ===
 //
 // controllerKVS() sets preferred speed "eco" and doesn't override
-// pool-volume/max-flow-rate/max-rpm/eco-rpm, so pool-pump.js's CONFIG_SCHEMA
+// pool-volume/max-flow-rate/max-rpm/eco-rpm, so pool-pump.js's CONFIG
 // defaults apply: maxFlowRate=31, maxRpm=2900, ecoRpm=2000, poolVolume=46.
 // These mirror computeFlowRate()/computeTurnoverToday() in pool-pump.js so
 // tests can independently recompute the expected persisted values.
@@ -2429,7 +2429,7 @@ func TestPoolPump_SolarStaleTsFallsBackImmediately(t *testing.T) {
 
 	mc := mqtt.NewMockClient()
 
-	// solar-stale-ms defaults to 300000 (5 min) via CONFIG_SCHEMA — not
+	// solar-stale-ms defaults to 300000 (5 min) via the CONFIG defaults — not
 	// overridden here, so this exercises the real default.
 	kvs := solarKVS(nil)
 
@@ -3729,7 +3729,7 @@ func TestPoolPump_CallSlotErrorPathReleasesSlot(t *testing.T) {
 // outright (KVS.Set fails, KVS.List never lists it). This test instead
 // statically extracts every KVS key suffix the script can write or read
 // (storeValue()/loadValueAsync() literal args, STATE_KEYS values, and
-// CONFIG_SCHEMA "key" entries) straight from the source and checks each
+// the generated CONFIG_KEYS / CONFIG_PACKED_KEY) straight from the source and checks each
 // full key ("script/" + SCRIPT_NAME + "/" + suffix) against the limit, so a
 // future long key name fails here instead of silently on the pump.
 func TestPoolPump_KVSKeyLengthsUnderFirmwareLimit(t *testing.T) {
@@ -3762,15 +3762,22 @@ func TestPoolPump_KVSKeyLengthsUnderFirmwareLimit(t *testing.T) {
 		t.Fatalf("could not find STATE_KEYS block in pool-pump.js — test assumptions stale")
 	}
 
-	schemaBlockRe := regexp.MustCompile(`(?s)var CONFIG_SCHEMA = \{(.*?)\n\};`)
-	if bm := schemaBlockRe.FindStringSubmatch(src); bm != nil {
-		keyRe := regexp.MustCompile(`key:\s*"([a-z0-9-]+)"`)
-		for _, km := range keyRe.FindAllStringSubmatch(bm[1], -1) {
-			suffixes[km[1]] = "CONFIG_SCHEMA"
-		}
-	} else {
-		t.Fatalf("could not find CONFIG_SCHEMA block in pool-pump.js — test assumptions stale")
+	// The generated CONFIG block (#864): the per-key suffixes live in one
+	// comma-separated string, plus the packed key suffix.
+	keysRe := regexp.MustCompile(`var CONFIG_KEYS = "([a-z0-9,-]+)";`)
+	km := keysRe.FindStringSubmatch(src)
+	if km == nil {
+		t.Fatalf("could not find the CONFIG_KEYS string in pool-pump.js — test assumptions stale")
 	}
+	for _, k := range strings.Split(km[1], ",") {
+		suffixes[k] = "CONFIG_KEYS"
+	}
+	packedRe := regexp.MustCompile(`var CONFIG_PACKED_KEY = "([a-z0-9-]+)";`)
+	pm := packedRe.FindStringSubmatch(src)
+	if pm == nil {
+		t.Fatalf("could not find CONFIG_PACKED_KEY in pool-pump.js — test assumptions stale")
+	}
+	suffixes[pm[1]] = "CONFIG_PACKED_KEY"
 
 	if len(suffixes) < 5 {
 		t.Fatalf("only found %d KVS key suffixes — extraction regexes are likely broken, not that the script shrank", len(suffixes))

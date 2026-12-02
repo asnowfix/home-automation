@@ -9,3 +9,15 @@ Append-only log. Design: `docs/pool-pump-config-merge-864.md`.
 - Baseline of generator output: `go generate` of ctl/pool, ctl/garden and internal/myhome/shelly/script
   on 9a6f407b leaves `git status` clean (idempotent); the three gitignored Go outputs were copied aside
   to compare after the generator change.
+- Generator (tools/genconfigschema) done: schema fields `packedKey`/`packVersion`/per-field `noPack`;
+  packed schemas emit a `CONFIG` block (tag renamed from CONFIG_SCHEMA only for packed schemas) with the
+  defaults literal, `CONFIG_FIELDS`/`CONFIG_KEYS` (load order: packed fields first, then the noPack ones,
+  so reading the unpacked tail after a decode is the same loop started at index N), `CONFIG_PACKED`,
+  `CONFIG_PACK_VERSION`, `CONFIG_PACKED_KEY`. Go output gains `PoolPackedFields`, `PoolPackedKVSKey`,
+  `PoolPackVersion`, `PoolPackedMaxLen`. Garden JS, garden and pool defaults Go regenerate byte-identical
+  (cmp against the pre-change copies; `git status` shows garden.js untouched).
+- Script: CONFIG_SCHEMA + per-key loadConfig replaced by named top-level functions (cfgSet, cfgDecode,
+  cfgGotPacked, cfgGot, cfgReadNext, cfgFinish, loadConfig) over one load-state object `CL`. No schema
+  field is `required` (grep), so the missingRequired logic is gone. Existing scripts package tests pass
+  (34.6s) after updating the static KVS-key-length test to read CONFIG_KEYS.
+- Minified size after script change: 36339 B (main: 36714 B), -375 B.

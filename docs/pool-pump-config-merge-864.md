@@ -171,6 +171,39 @@ Capture the KVS map before arm 2 and compare the packed value to the per-key val
    it, every start. The CLI writer refuses such values; the script does not check, to save resident
    bytes. Accepted unless you want the check.
 
+## Device crash 2026-12-02
+
+**Observed** (coordinator, `development`, Plus1 firmware 1.7.5, migration boot, no packed value yet): after
+upload and reboot the script stopped with `Too much recursion - the stack is about to overflow`, trace
+through `log()` <- `enforceOutputState()` at start-up. The packed key was not written. The heap was not
+the cause.
+
+**Cause, as established from emulator frame counts** (not reproduced on a device): the config callback
+chain from the end of `loadConfig` to the first `log()` inside `enforceOutputState` has no stack headroom
+left (the #474 comment at `finishContinueInit`). On main it starts from the task queue
+(`processTaskQueue -> loadNextKey -> callback(true) -> ...`). In the first version of this branch
+`cfgReadNext` called `cfgFinish()` synchronously, one frame deeper than main. The `KVS.Set` of the packed
+value was issued in that same tick, which is why it was not written.
+
+**Fix:** `cfgReadNext` ends with `queueTask(cfgFinish)`, so `cfgFinish` starts on a fresh task-queue stack,
+exactly where main's `loadNextKey` did. No closure, no resident code added.
+
+Frames (`new Error().stack` lines at the first `log()` inside `enforceOutputState`, including the probe
+wrapper's own frame, the same for every build):
+
+| build | migration boot | packed boot |
+|---|---|---|
+| origin/main 4f0d0167 | 25 | 25 |
+| 3b16e9fa (crashed on device) | 26 | 26 |
+| fix | 25 | 25 |
+
+The packed boot has the same depth because `cfgGotPacked`, `cfgReadNext` (twice) and `cfgFinish` are all
+entered from the task queue. Pinned by `TestPoolPumpConfig_StartupDepthNotDeeperThanMain`
+(`internal/shelly/scripts/pool_pump_depth_test.go`): it fails if the depth exceeds main's 25. The
+emulator has no stack limit, so this is a proxy; the fix is **verified only by frame counts, not on a
+device**. The test pins a number of frames of the whole emulator stack, so a legitimate change elsewhere
+on that path (a new wrapper frame) will also move it: re-measure against main before raising it.
+
 ## Status
 
 | part | state |
@@ -192,8 +225,8 @@ Capture the KVS map before arm 2 and compare the packed value to the per-key val
 | build | minified bytes |
 |---|---|
 | `main` (4f0d0167) | 36714 (reproduces the recorded figure) |
-| this branch | 36358 |
-| delta | -356 |
+| this branch | 36367 |
+| delta | -347 |
 
 Minified bytes are not heap: PR #892 showed +474 B of named functions costing +630 B of peak. The
 resident code added here (`cfgSet`, `cfgDecode`, `cfgGotPacked`, `cfgGot`, `cfgReadNext`, `cfgFinish`,

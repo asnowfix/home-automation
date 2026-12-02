@@ -181,7 +181,9 @@ function cfgReadNext() {
     Shelly.call("KVS.Get", {key: CONFIG_KEY_PREFIX + CL.k[i]}, cfgGot, i);
     return;
   }
-  cfgFinish();
+  // Finish from a fresh task-queue stack, not from here: the chain from
+  // cfgFinish to enforceOutputState has no headroom (#474, #864).
+  queueTask(cfgFinish);
 }
 
 function cfgFinish() {

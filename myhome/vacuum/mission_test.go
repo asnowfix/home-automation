@@ -81,6 +81,34 @@ func TestMissionRoomCleanCompletes(t *testing.T) {
 	}
 }
 
+// The sequence measured on the NAS (2026-12-03, Salon clean): the cycle leaves
+// none while nMssn still holds the previous mission's number, the robot raises
+// it a few seconds later, and mssnM stays 0 in every push of a room clean. The
+// ended event carries the robot's new number; the duration is wall_minutes.
+func TestMissionNumberRaisedAfterStart(t *testing.T) {
+	d := base()
+	tr := &missionTracker{startSent: t0.Add(-5 * time.Second)}
+	opening := with(d, func(s *roomba.Status) { s.Cycle, s.Initiator = "clean", "localApp" })
+	running := with(opening, func(s *roomba.Status) { s.Phase, s.Mission = roomba.PhaseRun, 101 })
+	evs := play(tr,
+		step{0, d},
+		step{5 * time.Second, opening},
+		step{15 * time.Second, running},
+		step{17 * time.Minute, with(running, func(s *roomba.Status) { s.Phase = roomba.PhaseHmPostMsn })},
+		step{18 * time.Minute, with(running, func(s *roomba.Status) { s.Phase, s.Cycle = roomba.PhaseCharge, "none" })},
+	)
+	if names(evs) != MissionStartedEvent+","+MissionEndedEvent {
+		t.Fatalf("events = %s", names(evs))
+	}
+	if st := find(t, evs, MissionStartedEvent); st["mission"] != 100 {
+		t.Fatalf("started = %v (the number the robot reported at the start)", st)
+	}
+	end := find(t, evs, MissionEndedEvent)
+	if end["mission"] != 101 || end["outcome"] != OutcomeDone || end["mission_minutes"] != 0 || end["wall_minutes"] != 18 {
+		t.Fatalf("ended = %v", end)
+	}
+}
+
 // The immediate abort seen on the i7 (error 224): a new nMssn with an error
 // while the cycle stays none (see aborted() in clean_test.go).
 func TestMissionImmediateAbort224(t *testing.T) {

@@ -89,3 +89,14 @@ The owner asked to turn the MQTT bridge (#782) on and make it the default. On th
 restarted, `vacuum/<id>/state` published. In this PR `vacuum.bridge` now defaults to `true`
 (`v.SetDefault` in `readVacuumConfig`); `MYHOME_VACUUM_BRIDGE=false` turns it off. Once this build is
 the released one, the yaml line on the NAS is redundant and can be removed.
+
+### 2026-12-03 08:13-08:31: live room clean (Salon, region 20), owner-approved
+
+Started with `myhome ctl vacuum clean --room salon` on the NAS. Events: `clean_requested`, then
+`mission_started` (initiator `myhome`, regions `["20"]`, robot initiator `localApp`); an injected
+away gave `agenda_would_start` blocked by `mission_running`, `not_docked`; an injected back gave
+`agenda_back` `would_dock: false`; the mission ended on its own as `done` after 18 min. Two robot
+facts from the journal (779 state pushes): nMssn rose 1075 -> 1076 a few seconds after the cycle left
+`none`, and mssnM stayed 0 in every push. Fix: the tracker keeps the latest nMssn, so
+`mission_ended` carries the robot's number (`TestMissionNumberRaisedAfterStart`, fails without it).
+`mission_minutes` is 0 for room cleans on this robot; use `wall_minutes`.

@@ -44,7 +44,7 @@ var startAttribution = 2 * time.Minute
 
 // mission is the mission currently open, as seen from the state pushes.
 type mission struct {
-	number    int // nMssn
+	number    int // nMssn, the latest seen: the robot raises it after the mission opens
 	started   time.Time
 	joined    bool // already running when the daemon first saw the robot
 	initiator string
@@ -139,6 +139,12 @@ func (t *missionTracker) observe(cur roomba.Status, now time.Time) []trackedEven
 
 func (t *missionTracker) update(cur roomba.Status) {
 	m := t.open
+	// Measured on the NAS (2026-12-03, Salon clean): the robot raised nMssn
+	// from 1075 to 1076 a few seconds after the cycle left none, so the number
+	// seen when the mission opens is the previous mission's. Keep the latest.
+	if cur.Mission != 0 {
+		m.number = cur.Mission
+	}
 	switch cur.Phase {
 	case roomba.PhaseRun:
 		m.ran = true

@@ -81,3 +81,11 @@ SELECT datetime(ts,'unixepoch','localtime') t, event, data FROM events
 WHERE event LIKE 'vacuum.%' OR event = 'occupancy.changed'
 ORDER BY ts DESC LIMIT 50;
 ```
+
+### 2026-12-03: vacuum bridge on by default
+
+The owner asked to turn the MQTT bridge (#782) on and make it the default. On the NAS it is on through
+`vacuum: {bridge: true}` in `/etc/myhome/myhome.yaml` (backup `myhome.yaml.bak-917-bridge`), daemon
+restarted, `vacuum/<id>/state` published. In this PR `vacuum.bridge` now defaults to `true`
+(`v.SetDefault` in `readVacuumConfig`); `MYHOME_VACUUM_BRIDGE=false` turns it off. Once this build is
+the released one, the yaml line on the NAS is redundant and can be removed.

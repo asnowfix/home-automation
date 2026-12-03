@@ -14,8 +14,8 @@ package vacuum
 // <id> is the robot id (BLID), a LAN identifier already returned by
 // vacuum.list. The robot password is never part of any payload.
 //
-// Off unless MYHOME_VACUUM_BRIDGE is set (Config.Bridge): the daemon then
-// behaves exactly as before the bridge existed.
+// On by default in the daemon since #917 (Config.Bridge); MYHOME_VACUUM_BRIDGE=false
+// turns it off, and the daemon then behaves exactly as before the bridge existed.
 
 import (
 	"context"

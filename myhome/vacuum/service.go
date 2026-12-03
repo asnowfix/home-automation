@@ -51,8 +51,8 @@ type Config struct {
 	Wake bool
 
 	// Bridge publishes the robot's state to the MQTT broker and serves
-	// commands from it (#782, MYHOME_VACUUM_BRIDGE). Off by default: without
-	// it the service does not touch the broker at all. Needs MQTT.
+	// commands from it (#782, MYHOME_VACUUM_BRIDGE). On by default in the daemon
+	// since #917; off, the service does not touch the broker at all. Needs MQTT.
 	Bridge   bool
 	MQTT     mqtt.Client // broker client for the bridge; set by the daemon
 	Owner    string      // per-process owner id; empty: generated at start (tests set it)

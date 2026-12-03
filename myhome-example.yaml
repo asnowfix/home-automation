@@ -256,8 +256,9 @@ vacuum:
   # wake: true
   # Publish the robot's state to the MQTT broker (vacuum/<id>/state, rooms,
   # availability) and serve commands from vacuum/<id>/cmd, so other daemons can
-  # follow the robot (#782). Default: false (the broker is not touched)
-  # bridge: true
+  # follow the robot (#782). Only acts when the robot is configured.
+  # Default: true; false turns it off (the broker is not touched)
+  # bridge: false
 
 # iRobot cloud account (optional; see docs/vacuum.md "Rooms"): used only to fetch
 # the robot's room names and ids, once at daemon start and on

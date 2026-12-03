@@ -390,6 +390,10 @@ func readVacuumConfig(v *viper.Viper) {
 	options.Flags.VacuumPassword = v.GetString("vacuum.password")
 	options.Flags.VacuumHost = v.GetString("vacuum.host")
 	options.Flags.VacuumWake = v.GetBool("vacuum.wake")
+	// The MQTT bridge (#782) is on by default since #917: it only acts when the
+	// robot is configured, and it lets other daemons see the robot. Set
+	// MYHOME_VACUUM_BRIDGE=false (or vacuum.bridge: false) to turn it off.
+	v.SetDefault("vacuum.bridge", true)
 	options.Flags.VacuumBridge = v.GetBool("vacuum.bridge")
 	options.Flags.IRobotEmail = v.GetString("irobot.email")
 	options.Flags.IRobotPassword = v.GetString("irobot.password")

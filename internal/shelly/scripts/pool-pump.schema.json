@@ -2,6 +2,8 @@
   "script": "pool-pump.js",
   "kvsPrefix": "script/pool-pump/",
   "kvsKeysVar": "PoolKVSKeys",
+  "packedKey": "config",
+  "packVersion": 1,
   "fields": [
     {
       "name": "enableLogging",
@@ -23,7 +25,8 @@
       "description": "Speed: 'eco', 'day', 'max', 'max'. Maps to switches based on device capabilities",
       "key": "speed",
       "default": "eco",
-      "type": "string"
+      "type": "string",
+      "noPack": true
     },
     {
       "name": "ecoSpeed",

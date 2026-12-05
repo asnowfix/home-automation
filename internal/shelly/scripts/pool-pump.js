@@ -580,10 +580,6 @@ var STATE = {
   outputs: [],                // Array of available output IDs
   inputs: [],                 // Array of available input IDs
 
-  // Component name mappings
-  inputNames: {},             // {id: name}
-  switchNames: {},            // {id: name}
-
   // Current state
   activeOutput: -1,           // Current active output (-1 = all off)
 
@@ -878,31 +874,12 @@ function onDeviceLocation(result, error_code, error_message, cb) {
 }
 
 // === COMPONENT NAMING ===
-function configureComponentNames() {
-  log("Configuring component names...");
-  
-  var names = COMPONENT_NAMES[STATE.deviceType];
-  if (!names) {
-    log("ERROR: No component names defined for device type:", STATE.deviceType);
-    return;
-  }
-  
-  // Build name mappings (synchronous)
-  for (var i = 0; i < names.inputs.length; i++) {
-    var input = names.inputs[i];
-    if (STATE.inputs.indexOf(input.id) !== -1) {
-      STATE.inputNames[input.id] = input.name;
-    }
-  }
-
-  // Switch names derived from CONFIG speed mapping
-  var switchNames = buildSwitchNames();
-  for (var i = 0; i < switchNames.length; i++) {
-    var sw = switchNames[i];
-    if (STATE.outputs.indexOf(sw.id) !== -1) {
-      STATE.switchNames[sw.id] = sw.name;
-    }
-  }
+// True when the device does not already hold the wanted name and field value
+// (or the config cannot be read), i.e. SetConfig is needed. These settings
+// persist on the device, so a normal start writes none of them (#864).
+function configDiffers(key, name, field, value) {
+  var cfg = Shelly.getComponentConfig(key);
+  return !cfg || cfg.name !== name || cfg[field] !== value;
 }
 
 function applyComponentNames(callback) {
@@ -914,12 +891,12 @@ function applyComponentNames(callback) {
     return;
   }
   
-  // Build list of components to configure
+  // Build list of components whose config differs from the wanted one
   var componentsToConfig = [];
   
   for (var i = 0; i < names.inputs.length; i++) {
     var input = names.inputs[i];
-    if (STATE.inputs.indexOf(input.id) !== -1) {
+    if (STATE.inputs.indexOf(input.id) !== -1 && configDiffers("input:" + input.id, input.name, "invert", input.invert)) {
       componentsToConfig.push({
         type: "input", 
         id: input.id, 
@@ -933,15 +910,10 @@ function applyComponentNames(callback) {
   var switchNames = buildSwitchNames();
   for (var i = 0; i < switchNames.length; i++) {
     var sw = switchNames[i];
-    if (STATE.outputs.indexOf(sw.id) !== -1) {
+    // in_mode must be detached, or a physical input bypasses the water-supply interlock
+    if (STATE.outputs.indexOf(sw.id) !== -1 && configDiffers("switch:" + sw.id, sw.name, "in_mode", "detached")) {
       componentsToConfig.push({type: "switch", id: sw.id, name: sw.name});
     }
-  }
-  
-  if (componentsToConfig.length === 0) {
-    log("No components to configure");
-    if (callback) callback();
-    return;
   }
   
   // Process components sequentially using task queue
@@ -949,7 +921,7 @@ function applyComponentNames(callback) {
   
   function processNext() {
     if (index >= componentsToConfig.length) {
-      log("All component names applied");
+      log("Component config up to date");
       // Free static data — only needed during component setup
       COMPONENT_NAMES = null;
       if (callback) callback();
@@ -1177,7 +1149,7 @@ function loadRuntimeStateFromKVS(cb) {
 // the LAST KVS.Get callback inside loadConfig() (loadNextKey() resolves and
 // calls callback(true) directly, with no queueTask boundary in between) —
 // init -> loadConfig's last KVS.Get callback -> loadNextKey -> callback(true)
-// -> continueInit -> configureComponentNames -> loadState ->
+// -> continueInit -> loadState ->
 // reconcileRuntimeState. #474 and #476/#480 already found this exact chain
 // has no interpreter stack headroom left for an inline log() call by the
 // time it reaches DOWNSTREAM of loadState() (setupMQTT,
@@ -3023,7 +2995,6 @@ function continueInit() {
   // Just log them here for confirmation
   log('Device type:', STATE.deviceType);
 
-  configureComponentNames();
   // loadState() is synchronous in the common case (Script.storage has valid
   // data) and calls finishContinueInit() immediately, before returning here
   // — so this is not a behavior change for a healthy device. It only goes
@@ -3078,6 +3049,11 @@ function finishContinueInit() {
   var initSteps = [
     function(next) {
       log('Step 1/4: Disabling sys_btn_toggle...');
+      var sys = Shelly.getComponentConfig('sys');
+      if (sys && sys.device && sys.device.sys_btn_toggle === false) {
+        next();
+        return;
+      }
       Shelly.call('Sys.SetConfig', {config: {device: {sys_btn_toggle: false}}}, function(res, err) {
         if (err) {
           log('WARNING: Failed to disable sys_btn_toggle:', err);

@@ -298,12 +298,13 @@ tolerate their absence rather than treating 0 as a measurement.
 (90-day retention, see `CLAUDE.md`) is the only record, and it has **no script start / stop / crash
 event** for any device. Use these proxies, measured on `mezzanine` 2026-11-02/03 (#661):
 
-- A device `config_changed` event (cfg_rev +1) at a time nothing else was configuring means a script
-  **(re)started and ran its init**. `pool-pump.js` init issues `Sys.SetConfig` (step 1/4), `Input.SetConfig`
-  and `Switch.SetConfig`.
-- A `pool.run_window` within ~10 s of that `config_changed` means **init completed**. A `config_changed`
-  with no `run_window` after it means init died or stalled. A missing sunrise `pool.run_window` means the
-  script was not alive that morning.
+- **Builds that write component config only when it differs (#864):** a normal `pool-pump.js` start
+  issues no `Sys`/`Input`/`Switch.SetConfig`, so it emits **no** `config_changed`. Use the
+  `pool.run_window` event instead: the boot daily check runs about 90 s after init completes. A missing
+  sunrise `pool.run_window` still means the script was not alive that morning.
+- **Older builds** (v0.14.8 and before): a device `config_changed` event (cfg_rev +1) at a time nothing
+  else was configuring means the script **(re)started and ran its init**, and a `pool.run_window` within
+  ~10 s of it means **init completed**.
 - Calibration — which RPCs bump `cfg_rev` (so which can fake a "restart"):
 
 | RPC | bumps cfg_rev? |
@@ -313,8 +314,8 @@ event** for any device. Use these proxies, measured on `mezzanine` 2026-11-02/03
 | `Script.Create`, `Script.Delete` | **yes** |
 | `Sys.SetConfig` (even a no-op) | **yes** |
 
-  So a re-upload of an existing script emits **no** `config_changed` of its own; the event comes from
-  the script's own init. `Script.Start` on an already-running script returns `{"was_running":true}` and
+  So a re-upload of an existing script emits **no** `config_changed` of its own; on older builds the
+  event comes from the script's own init. `Script.Start` on an already-running script returns `{"was_running":true}` and
   does nothing.
 - **`config_changed` is lossy**: nothing is recorded while the daemon (which is also the MQTT broker)
   is down, so `cfg_rev` has gaps. Absence of the event is not evidence that nothing happened.

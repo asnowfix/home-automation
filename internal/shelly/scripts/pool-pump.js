@@ -3032,6 +3032,17 @@ function continueInit() {
   loadState(finishContinueInit);
 }
 
+// #931 experiment (#864): the boot-time daily check, and with it the forecast
+// HTTP.GET + JSON.parse, runs well after init instead of on the next queue
+// tick, so its allocations do not stack on the start-up ones.
+function queueBootDailyCheck() {
+  try {
+    queueTask(handleDailyCheck);
+  } catch (e) {
+    log('boot daily check error:', e);
+  }
+}
+
 function finishContinueInit() {
   enforceOutputState();
   // #474: setupMQTT() must NOT run inline here. init -> loadConfig(cb) ->
@@ -3143,7 +3154,7 @@ function finishContinueInit() {
       // depends on is actually live, and shout if it is not.
       checkTrack();
       log('Current mode:', STATE.scheduleMode || 'winter');
-      queueTask(handleDailyCheck);
+      Timer.set(90000, false, queueBootDailyCheck);
       return;
     }
 

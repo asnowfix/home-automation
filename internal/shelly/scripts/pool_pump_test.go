@@ -1,6 +1,7 @@
 package scripts
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -28,13 +29,27 @@ const poolPumpScriptPath = "pool-pump.js"
 // interval, or "null" when none is open.
 const runStartStorageKey = "run-start"
 
+// bootDailyCheckTimer is pool-pump.js's delayed boot daily check (#931).
+const bootDailyCheckTimer = "Timer.set(90000, false, queueBootDailyCheck)"
+
+// readPoolPumpScript returns pool-pump.js with the boot daily check delay
+// shortened, so tests do not wait 90s for it.
 func readPoolPumpScript(t *testing.T) []byte {
+	t.Helper()
+	return readPoolPumpScriptWithBootDelay(t, 200)
+}
+
+func readPoolPumpScriptWithBootDelay(t *testing.T, delayMs int) []byte {
 	t.Helper()
 	buf, err := os.ReadFile(poolPumpScriptPath)
 	if err != nil {
 		t.Fatalf("failed to read pool-pump.js: %v", err)
 	}
-	return buf
+	if n := bytes.Count(buf, []byte(bootDailyCheckTimer)); n != 1 {
+		t.Fatalf("found %d occurrences of %q in pool-pump.js, want 1", n, bootDailyCheckTimer)
+	}
+	return bytes.Replace(buf, []byte(bootDailyCheckTimer),
+		[]byte(fmt.Sprintf("Timer.set(%d, false, queueBootDailyCheck)", delayMs)), 1)
 }
 
 func controllerKVS() map[string]interface{} {

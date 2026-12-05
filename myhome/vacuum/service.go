@@ -51,8 +51,8 @@ type Config struct {
 	Wake bool
 
 	// Bridge publishes the robot's state to the MQTT broker and serves
-	// commands from it (#782, MYHOME_VACUUM_BRIDGE). Off by default: without
-	// it the service does not touch the broker at all. Needs MQTT.
+	// commands from it (#782, MYHOME_VACUUM_BRIDGE). On by default in the daemon
+	// since #917; off, the service does not touch the broker at all. Needs MQTT.
 	Bridge   bool
 	MQTT     mqtt.Client // broker client for the bridge; set by the daemon
 	Owner    string      // per-process owner id; empty: generated at start (tests set it)
@@ -97,6 +97,7 @@ type robot struct {
 
 	watchers   map[chan myhome.VacuumStatus]struct{} // room cleans watching for an immediate abort
 	interrupts int                                   // stop/pause/resume/dock commands sent; a change cancels a retry
+	missions   missionTracker                        // mission, bin and stuck events (#917); guarded by Service.mu
 }
 
 // cloudMaps reads the robot's maps from the iRobot cloud; *cloud.Client in production.
@@ -120,6 +121,7 @@ type Service struct {
 	robots map[string]*robot // by BLID
 
 	recorder EventRecorder // optional; guarded by mu
+	away     *bool         // last away signal seen by the agenda dry run; guarded by mu
 
 	bridge *bridge // nil unless Config.Bridge; set once in start
 
@@ -335,6 +337,7 @@ func (s *Service) onStatus(r *robot, st roomba.Status) {
 	s.mu.Lock()
 	prev := r.status
 	r.status = &vs
+	tracked := r.missions.observe(st, time.Now())
 	for ch := range r.watchers {
 		select {
 		case ch <- vs:
@@ -343,6 +346,7 @@ func (s *Service) onStatus(r *robot, st roomba.Status) {
 	}
 	s.mu.Unlock()
 	s.notifyBridge(false)
+	s.recordTracked(r, tracked)
 
 	if prev == nil || prev.Phase != vs.Phase || prev.Error != vs.Error || prev.BinFull != vs.BinFull {
 		s.log.Info("Robot state", "robot", r.rec.Name, "phase", vs.Phase, "cycle", vs.Cycle,

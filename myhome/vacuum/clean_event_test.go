@@ -36,10 +36,16 @@ func TestCleanRecordsRequestEvent(t *testing.T) {
 	if _, err := h.svc.Clean(context.Background(), "", []string{"Cuisine"}); err != nil {
 		t.Fatal(err)
 	}
-	if len(rec.events) != 2 {
+	var reqs []recordedEvent // the mission events (#917) are tested in mission_test.go
+	for _, ev := range rec.events {
+		if ev.event == CleanRequestEvent {
+			reqs = append(reqs, ev)
+		}
+	}
+	if len(reqs) != 2 {
 		t.Fatalf("events = %+v, want one per attempt", rec.events)
 	}
-	e := rec.events[0]
+	e := reqs[0]
 	if e.event != CleanRequestEvent || e.severity != "info" || e.component != "vacuum" || e.device != "Edmond" {
 		t.Fatalf("event = %+v", e)
 	}
@@ -47,8 +53,8 @@ func TestCleanRecordsRequestEvent(t *testing.T) {
 	if e.data != want {
 		t.Fatalf("data\n got  %s\n want %s", e.data, want)
 	}
-	if !strings.Contains(rec.events[1].data, `"attempt":2`) || !strings.Contains(rec.events[1].data, robotVer) {
-		t.Fatalf("retry event = %s", rec.events[1].data)
+	if !strings.Contains(reqs[1].data, `"attempt":2`) || !strings.Contains(reqs[1].data, robotVer) {
+		t.Fatalf("retry event = %s", reqs[1].data)
 	}
 	for _, ev := range rec.events {
 		if strings.Contains(ev.data+ev.device, blid) {

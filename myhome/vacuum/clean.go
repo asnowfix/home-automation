@@ -161,6 +161,7 @@ func (s *Service) cleanAttempt(ctx context.Context, r *robot, c robotClient, map
 	}()
 
 	s.recordCleanRequest(ctx, r, mapID, version, rooms, regions, attempt)
+	s.noteStart(r)
 	if err := c.CleanRegions(ctx, roomba.Map{ID: mapID, Version: version}, regions); err != nil {
 		return att, err
 	}

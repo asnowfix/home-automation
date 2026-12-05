@@ -15,7 +15,7 @@ func TestVacuumEventRecorder_RecordEvent(t *testing.T) {
 	}
 	t.Cleanup(store.Close)
 	svc := events.NewService(logr.Discard(), store, nil, nil, 0)
-	rec := vacuumEventRecorder{events: svc}
+	rec := eventRecorder{events: svc}
 	ctx := context.Background()
 
 	if err := rec.RecordEvent(ctx, "robot", "vacuum", "vacuum.clean_requested", "info", `{"attempt":1}`); err != nil {

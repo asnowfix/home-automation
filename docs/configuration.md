@@ -56,6 +56,7 @@ daemon:
   # Service Enablement
   enable_gen1_proxy: false
   enable_occupancy_service: false
+  occupancy_away_after: 15m
   enable_temperature_service: false
   
   # Device Manager
@@ -165,6 +166,15 @@ daemon:
 - Auto-enabled when using embedded broker
 - Flag: `--enable-occupancy-service` / `--disable-occupancy-service`
 - Env: `MYHOME_DAEMON_ENABLE_OCCUPANCY_SERVICE`
+
+**`occupancy_away_after`** (duration, default: `15m`)
+- Time with no Shelly input change and no household phone seen on the LAN before the house is considered **away**
+- Published retained on `myhome/occupancy/away` (`{"away":bool,"reason":"input|mobile|timeout"}`) and recorded as `occupancy.away_changed` in `events.db`
+- Separate from the 12 h occupancy window used by the notice service; the robot vacuum records what its agenda would do on it (dry run, #917) and never starts on it yet
+- With no household phone configured, the house is never away
+- Set to `0` to disable the away signal
+- Flag: `--occupancy-away-after`
+- Env: `MYHOME_DAEMON_OCCUPANCY_AWAY_AFTER`
 
 **`enable_temperature_service`** (bool, default: auto)
 - Enable temperature scheduling service (port 8890)
@@ -686,7 +696,7 @@ The password is a secret: set it in `/var/lib/myhome/.env` (prompted by `sudo dp
 | `vacuum.blid` | `MYHOME_VACUUM_BLID` | — | Robot id (BLID), printed by `myhome ctl vacuum pair` |
 | `vacuum.password` | `MYHOME_VACUUM_PASSWORD` | — | Robot local password, printed by `myhome ctl vacuum pair` (`.env` only) |
 | `vacuum.host` | `MYHOME_VACUUM_HOST` | — | Optional fixed robot IP, used instead of broadcast discovery (e.g. with a DHCP reservation, or where broadcast does not reach the robot). Empty: discovery by BLID, falling back to the last address the robot was reached at |
-| `vacuum.bridge` | `MYHOME_VACUUM_BRIDGE` | `false` | Publish the robot's state to the MQTT broker and serve commands from it (#782). Retained `vacuum/<id>/state`, `rooms` and `availability` (heartbeat every 30 s), and a `vacuum/<id>/cmd` subscription answered on `vacuum/<id>/result`; commands older than 30 s, duplicate ids and retained replays are refused. Single-owner guard: if another process's fresh availability (identified by hostname plus a random per-boot id, not the instance name) is already retained, the daemon logs an error and does not connect to the robot; it re-checks every 30 s and takes over once that heartbeat has been stale for 90 s (so a restart after a crash waits at most that long). Room cleans via `clean_regions` are refused for regions or maps the daemon does not know, or whose map changed. Commands queue at most two deep (a third gets a `busy` result). Known limit (#791): the guard runs only at start; once a daemon owns the robot it never re-checks for a rival, so after a broker gap of more than 90 s, or when two daemons start at the same time, both can connect. Off: the broker is not touched, as before. The robot password is never published |
+| `vacuum.bridge` | `MYHOME_VACUUM_BRIDGE` | `true` | Publish the robot's state to the MQTT broker and serve commands from it (#782). On by default since #917; it only acts when the robot is configured (`vacuum.blid` and `vacuum.password`), and its single-owner guard keeps a second daemon with the robot credentials from taking the robot's connection away from a running owner. Retained `vacuum/<id>/state`, `rooms` and `availability` (heartbeat every 30 s), and a `vacuum/<id>/cmd` subscription answered on `vacuum/<id>/result`; commands older than 30 s, duplicate ids and retained replays are refused. Single-owner guard: if another process's fresh availability (identified by hostname plus a random per-boot id, not the instance name) is already retained, the daemon logs an error and does not connect to the robot; it re-checks every 30 s and takes over once that heartbeat has been stale for 90 s (so a restart after a crash waits at most that long). Room cleans via `clean_regions` are refused for regions or maps the daemon does not know, or whose map changed. Commands queue at most two deep (a third gets a `busy` result). Known limit (#791): the guard runs only at start; once a daemon owns the robot it never re-checks for a rival, so after a broker gap of more than 90 s, or when two daemons start at the same time, both can connect. `false`: the broker is not touched, as before the bridge existed. The robot password is never published |
 | `vacuum.wake` | `MYHOME_VACUUM_WAKE` | `false` | After each failed connect attempt, send a short ICMP echo burst (at most 3 packets, at most 2 s) to the robot, to wake a dozing Wi-Fi radio (#630). Needs root or CAP_NET_RAW (the packaged unit runs as root); otherwise it is logged once and skipped. Experimental: off until measured |
 
 ### iRobot cloud account (room names)

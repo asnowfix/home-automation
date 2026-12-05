@@ -48,11 +48,13 @@ type mission struct {
 	started   time.Time
 	joined    bool // already running when the daemon first saw the robot
 	initiator string
-	ran       bool   // phase run was seen
-	stuck     bool   // phase stuck was seen
-	lastPhase string // the last phase other than charge
-	minutes   int    // largest mssnM seen
-	errorCode int    // last non-zero error seen
+	ran       bool     // phase run was seen
+	stuck     bool     // phase stuck was seen
+	lastPhase string   // the last phase other than charge
+	minutes   int      // largest mssnM seen
+	errorCode int      // last non-zero error seen
+	regions   []string // region ids of the room clean that opened it; nil for a whole-home clean
+	mapID     string   // map of those regions
 }
 
 // missionTracker turns successive robot states into events. It is not safe
@@ -117,14 +119,9 @@ func (t *missionTracker) observe(cur roomba.Status, now time.Time) []trackedEven
 			"mission": cur.Mission, "initiator": t.open.initiator, "robot_initiator": cur.Initiator,
 			"cycle": cur.Cycle, "phase": cur.Phase,
 		}
-		if lc := cur.LastCommand; lc.Command == roomba.CmdStart && recent(lc.Time, now) {
-			ids := make([]string, len(lc.Regions))
-			for i, r := range lc.Regions {
-				ids[i] = r.ID
-			}
-			if len(ids) > 0 {
-				data["regions"], data["map_id"] = ids, lc.MapID
-			}
+		if ids, mapID := roomClean(cur.LastCommand, now); ids != nil {
+			t.open.regions, t.open.mapID = ids, mapID
+			data["regions"], data["map_id"] = ids, mapID
 		}
 		out = append(out, trackedEvent{MissionStartedEvent, "info", data})
 	}
@@ -173,6 +170,12 @@ func (t *missionTracker) close(cur roomba.Status, now time.Time) trackedEvent {
 	if m.joined {
 		data["joined"] = true
 	}
+	// The rooms the mission was asked to clean, so the last clean of each room
+	// can be credited from the end event (#932). The robot does not report
+	// which of them it finished: only a "done" outcome covers them all.
+	if m.regions != nil {
+		data["regions"], data["map_id"] = m.regions, m.mapID
+	}
 	return trackedEvent{MissionEndedEvent, "info", data}
 }
 
@@ -203,6 +206,19 @@ func initiator(cur roomba.Status, startSent, now time.Time) string {
 		return "unknown"
 	}
 	return cur.Initiator
+}
+
+// roomClean returns the region ids and map of the robot's last command when it
+// is a room clean sent close to now, or nil (a whole-home clean, or a stale echo).
+func roomClean(lc roomba.LastCommand, now time.Time) ([]string, string) {
+	if lc.Command != roomba.CmdStart || !recent(lc.Time, now) || len(lc.Regions) == 0 {
+		return nil, ""
+	}
+	ids := make([]string, len(lc.Regions))
+	for i, r := range lc.Regions {
+		ids[i] = r.ID
+	}
+	return ids, lc.MapID
 }
 
 // recent reports whether a robot-echoed command time (unix seconds) is close

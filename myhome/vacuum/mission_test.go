@@ -76,7 +76,8 @@ func TestMissionRoomCleanCompletes(t *testing.T) {
 		t.Fatalf("started = %v", st)
 	}
 	end := find(t, evs, MissionEndedEvent)
-	if end["outcome"] != OutcomeDone || end["mission_minutes"] != 12 || end["wall_minutes"] != 14 || end["mission"] != 101 {
+	if end["outcome"] != OutcomeDone || end["mission_minutes"] != 12 || end["wall_minutes"] != 14 || end["mission"] != 101 ||
+		end["map_id"] != "m1" || strings.Join(end["regions"].([]string), ",") != "21" {
 		t.Fatalf("ended = %v", end)
 	}
 }
@@ -221,6 +222,11 @@ func TestMissionStartedFromTheApp(t *testing.T) {
 	}
 	if _, ok := st["regions"]; ok {
 		t.Fatalf("stale regions reported: %v", st)
+	}
+	// A whole-home clean: the end event names no regions either.
+	evs = play(tr, step{2 * time.Minute, with(run, func(s *roomba.Status) { s.Phase, s.Cycle = roomba.PhaseCharge, "none" })})
+	if end := find(t, evs, MissionEndedEvent); end["regions"] != nil || end["map_id"] != nil {
+		t.Fatalf("whole-home clean ended with regions: %v", end)
 	}
 }
 

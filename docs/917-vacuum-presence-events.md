@@ -100,3 +100,12 @@ facts from the journal (779 state pushes): nMssn rose 1075 -> 1076 a few seconds
 `none`, and mssnM stayed 0 in every push. Fix: the tracker keeps the latest nMssn, so
 `mission_ended` carries the robot's number (`TestMissionNumberRaisedAfterStart`, fails without it).
 `mission_minutes` is 0 for room cleans on this robot; use `wall_minutes`.
+
+## 2026-12-05: rooms in `vacuum.mission_ended` (owner request, for #932)
+
+`mission_ended` now carries `regions` and `map_id` when the mission was a room clean (the same
+values as `mission_started`, captured when the mission opens). A whole-home clean, or a mission whose
+start echo is stale, carries neither. The robot does not report which rooms it finished, so the
+last-cleaned rule in #932 credits the regions only on outcome `done`. Tests:
+`TestMissionRoomCleanCompletes` (fails without the change), `TestMissionStartedFromTheApp`
+(whole-home end names no regions).

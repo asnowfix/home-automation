@@ -169,6 +169,44 @@ func TestMissionStoppedByUser(t *testing.T) {
 	}
 }
 
+// Measured on the NAS (2026-12-06): a mission started from the robot's CLEAN
+// button, sent home with its HOME button and put back on the dock by hand
+// stays open (cycle clean, phase charge) until a stop; its last active phase
+// is hmMidMsn. It did not finish its job, so it is "stopped", not "done".
+func TestMissionSentHomeMidMissionIsStopped(t *testing.T) {
+	d := base()
+	run := with(d, func(s *roomba.Status) { s.Phase, s.Cycle, s.Mission = roomba.PhaseRun, "clean", 1077 })
+	evs := play(&missionTracker{},
+		step{0, d},
+		step{time.Second, run},
+		step{30 * time.Second, with(run, func(s *roomba.Status) { s.Phase = roomba.PhaseStop })},
+		step{40 * time.Second, with(run, func(s *roomba.Status) { s.Phase = roomba.PhaseHmMidMsn })},
+		step{time.Minute, with(run, func(s *roomba.Status) { s.Phase = roomba.PhaseCharge })},
+		step{4 * time.Minute, with(run, func(s *roomba.Status) { s.Phase, s.Cycle = roomba.PhaseCharge, "none" })},
+	)
+	if end := find(t, evs, MissionEndedEvent); end["outcome"] != OutcomeStopped || end["last_phase"] != roomba.PhaseHmMidMsn {
+		t.Fatalf("ended = %v", end)
+	}
+}
+
+// A mid-mission recharge followed by a resume is still "done".
+func TestMissionRechargeThenResumeIsDone(t *testing.T) {
+	d := base()
+	run := with(d, func(s *roomba.Status) { s.Phase, s.Cycle, s.Mission = roomba.PhaseRun, "clean", 101 })
+	evs := play(&missionTracker{},
+		step{0, d},
+		step{time.Second, run},
+		step{30 * time.Minute, with(run, func(s *roomba.Status) { s.Phase = roomba.PhaseHmMidMsn })},
+		step{31 * time.Minute, with(run, func(s *roomba.Status) { s.Phase = roomba.PhaseCharge })},
+		step{90 * time.Minute, run},
+		step{100 * time.Minute, with(run, func(s *roomba.Status) { s.Phase = roomba.PhaseHmPostMsn })},
+		step{101 * time.Minute, with(run, func(s *roomba.Status) { s.Phase, s.Cycle = roomba.PhaseCharge, "none" })},
+	)
+	if end := find(t, evs, MissionEndedEvent); end["outcome"] != OutcomeDone {
+		t.Fatalf("ended = %v", end)
+	}
+}
+
 // A pause then resume is not a stop.
 func TestMissionPauseResumeIsDone(t *testing.T) {
 	d := base()

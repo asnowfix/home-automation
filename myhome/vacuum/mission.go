@@ -185,7 +185,11 @@ func (m *mission) outcome(end roomba.Status) string {
 		return OutcomeStuck
 	case end.Error != 0 || !m.ran && m.errorCode != 0:
 		return OutcomeAborted
-	case !m.ran, m.lastPhase == roomba.PhaseStop, m.lastPhase == roomba.PhaseHmUsrDock:
+	// hmMidMsn as the last phase: sent home mid-mission and never resumed
+	// (measured 2026-12-06, robot's HOME button; a recharge that resumes ends
+	// on run or hmPostMsn instead).
+	case !m.ran, m.lastPhase == roomba.PhaseStop, m.lastPhase == roomba.PhaseHmUsrDock,
+		m.lastPhase == roomba.PhaseHmMidMsn:
 		return OutcomeStopped
 	}
 	return OutcomeDone

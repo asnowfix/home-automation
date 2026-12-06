@@ -51,7 +51,7 @@ per-room duration thresholds and the alert thresholds. See #917 for the event ta
   new `nMssn` with an error while `cycle` stays `none` (see `aborted()` in `clean_test.go`).
 - **Closes** when `cycle` is back to `none` (possibly in the same update).
 - **Outcome**: `stuck` if phase `stuck` was seen; `aborted` if it ends with an error; `stopped`
-  if the last active phase was `stop` or `hmUsrDock`, or it never reached `run`; else `done`.
+  if the last active phase was `stop`, `hmUsrDock` or `hmMidMsn` (sent home mid-mission and never resumed, measured 2026-12-06), or it never reached `run`; else `done`.
   `interrupted` is reserved for the scheduler (#919).
 - A mission already running at daemon start is joined: no `mission_started`, and its
   `mission_ended` carries `joined: true`.
@@ -109,3 +109,16 @@ start echo is stale, carries neither. The robot does not report which rooms it f
 last-cleaned rule in #932 credits the regions only on outcome `done`. Tests:
 `TestMissionRoomCleanCompletes` (fails without the change), `TestMissionStartedFromTheApp`
 (whole-home end names no regions).
+
+## 2026-12-06: owner tests on the NAS (button, bin, room clean without cloud)
+
+- Bin out at 18:21:23, back in at 18:21:43: `bin_removed` / `bin_inserted` recorded.
+- CLEAN button: a short press on a sleeping robot only wakes it; a second short press starts a
+  mission (`initiator: manual`). A long press sends the robot to sleep (`last_command: sleep`).
+- The robot was sent home with its HOME button and put on the dock by hand: it then kept the
+  mission open (`cycle: clean`, phase `charge`) for over 3 minutes, until `vacuum stop`. Its last
+  active phase was `hmMidMsn`, and the outcome came out `done`. Fixed: `hmMidMsn` as the last
+  phase now gives `stopped` (`TestMissionSentHomeMidMissionIsStopped`, fails without the fix).
+  For the scheduler (#919): a mission paused on the dock looks "running" indefinitely.
+- Room clean of rooms 8 and 18 with the iRobot cloud hosts blocked on the NAS (#930 S3): room
+  sync failed at start and the stored rooms were kept; the robot accepted the stored map version.

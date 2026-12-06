@@ -170,7 +170,7 @@ func TestMissionStoppedByUser(t *testing.T) {
 }
 
 // Measured on the NAS (2026-12-06): a mission started from the robot's CLEAN
-// button, sent home with its HOME button and put back on the dock by hand
+// button, then picked up and put back on the dock by hand (no stop, no HOME)
 // stays open (cycle clean, phase charge) until a stop; its last active phase
 // is hmMidMsn. It did not finish its job, so it is "stopped", not "done".
 func TestMissionSentHomeMidMissionIsStopped(t *testing.T) {

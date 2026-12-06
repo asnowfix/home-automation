@@ -115,8 +115,8 @@ last-cleaned rule in #932 credits the regions only on outcome `done`. Tests:
 - Bin out at 18:21:23, back in at 18:21:43: `bin_removed` / `bin_inserted` recorded.
 - CLEAN button: a short press on a sleeping robot only wakes it; a second short press starts a
   mission (`initiator: manual`). A long press sends the robot to sleep (`last_command: sleep`).
-- The robot was sent home with its HOME button and put on the dock by hand: it then kept the
-  mission open (`cycle: clean`, phase `charge`) for over 3 minutes, until `vacuum stop`. Its last
+- The owner did not stop the mission: they picked the robot up and put it on the dock by hand.
+  It then kept the mission open (`cycle: clean`, phase `charge`) for over 3 minutes, until `vacuum stop`. Its last
   active phase was `hmMidMsn`, and the outcome came out `done`. Fixed: `hmMidMsn` as the last
   phase now gives `stopped` (`TestMissionSentHomeMidMissionIsStopped`, fails without the fix).
   For the scheduler (#919): a mission paused on the dock looks "running" indefinitely.

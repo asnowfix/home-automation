@@ -910,7 +910,8 @@ function applyComponentNames(callback) {
   var switchNames = buildSwitchNames();
   for (var i = 0; i < switchNames.length; i++) {
     var sw = switchNames[i];
-    // in_mode must be detached, or a physical input bypasses the water-supply interlock
+    // in_mode must be detached, or a physical input bypasses the water-supply interlock.
+    // It is sent with initial_state "off": the firmware rejects detached + match_input (#938).
     if (STATE.outputs.indexOf(sw.id) !== -1 && configDiffers("switch:" + sw.id, sw.name, "in_mode", "detached")) {
       componentsToConfig.push({type: "switch", id: sw.id, name: sw.name});
     }
@@ -942,7 +943,7 @@ function applyComponentNames(callback) {
         queueTask(processNext);
       });
     } else if (comp.type === "switch") {
-      Shelly.call("Switch.SetConfig", {id: comp.id, config: {name: comp.name, in_mode: "detached"}}, function(res, err) {
+      Shelly.call("Switch.SetConfig", {id: comp.id, config: {name: comp.name, in_mode: "detached", initial_state: "off"}}, function(res, err) {
         if (err && false) {}
         log("Applied switch:" + comp.id + " name:", comp.name, "in_mode: detached");
         queueTask(processNext);

@@ -395,6 +395,8 @@ target = poolVolume × turnoverFraction / flowRate × 3600   (seconds)
 
 ### Config (KVS, all under `script/pool-pump/`)
 
+> The script reads these (except `speed`) from the single packed value `script/pool-pump/config` once it exists, and ignores the per-key copies: to apply a hand edit, delete `script/pool-pump/config` and restart the script. See `docs/configuration.md`, "Editing `pool-pump.js` configuration by hand".
+
 | Key | Default | Meaning |
 |-----|---------|---------|
 | `solar-enabled` | `false` | Enables the whole feature; subscription and tick timer are only allocated when true |

@@ -18,13 +18,15 @@ import (
 // run from the task queue, so appending it to the script is early enough.
 const setConfigProbe = `
 var PROBE_SETS = [];
+var PROBE_SW = null;
 var PROBE_DONE = false;
 var PROBE_RAW = Shelly.call;
 Shelly.call = function (m, p, c, u) {
+  if (m === "Switch.SetConfig") PROBE_SW = p.config;
   if (m.indexOf(".SetConfig") >= 0) PROBE_SETS.push(m === "Sys.SetConfig" ? m : m + ":" + p.id);
   if (m === "Schedule.List" && !PROBE_DONE) {
     PROBE_DONE = true;
-    PROBE_RAW("KVS.Set", {key: "probe/sets", value: JSON.stringify({sets: PROBE_SETS, freed: COMPONENT_NAMES === null})});
+    PROBE_RAW("KVS.Set", {key: "probe/sets", value: JSON.stringify({sets: PROBE_SETS, sw: PROBE_SW, freed: COMPONENT_NAMES === null})});
   }
   return PROBE_RAW(m, p, c, u);
 };
@@ -95,8 +97,9 @@ func TestPoolPump_StartupWritesOnlyDifferingConfig(t *testing.T) {
 
 			raw, _ := ds.KVSString("probe/sets")
 			var got struct {
-				Sets  []string `json:"sets"`
-				Freed bool     `json:"freed"`
+				Sets  []string               `json:"sets"`
+				Sw    map[string]interface{} `json:"sw"`
+				Freed bool                   `json:"freed"`
 			}
 			if err := json.Unmarshal([]byte(raw), &got); err != nil {
 				t.Fatalf("probe report %q: %v", raw, err)
@@ -104,6 +107,13 @@ func TestPoolPump_StartupWritesOnlyDifferingConfig(t *testing.T) {
 			sort.Strings(got.Sets)
 			if !reflect.DeepEqual(got.Sets, tt.want) {
 				t.Errorf("SetConfig calls = %v, want %v", got.Sets, tt.want)
+			}
+			// #938: the firmware rejects in_mode "detached" together with initial_state
+			// "match_input" (-103), so both must be sent in the same call.
+			if tt.name == "switch not detached" {
+				if got.Sw["in_mode"] != "detached" || got.Sw["initial_state"] != "off" {
+					t.Errorf("Switch.SetConfig config = %v, want in_mode detached and initial_state off", got.Sw)
+				}
 			}
 			if !got.Freed {
 				t.Errorf("COMPONENT_NAMES not released after component setup")

@@ -870,7 +870,7 @@ function onDeviceLocation(result, error_code, error_message) {
   }
 }
 
-// Queued once from finishContinueInit(). Uses the stored URL, else detects the
+// Queued once per boot from queueBootDailyCheck(). Uses the stored URL, else detects the
 // location (internet-optional: a failure is logged and the forecast stays
 // absent until the next boot; the daemon keeps polling a subscription it
 // already holds).
@@ -2962,10 +2962,15 @@ function continueInit() {
 
 // #931 experiment (#864): the boot-time daily check runs well after init
 // instead of on the next queue tick, so its allocations do not stack on the
-// start-up ones (#934: it is also what gives the daemon time to answer the
-// forecast subscription, so the check finds a value to decide on).
+// start-up ones. #934: the forecast subscription is published here too, for the
+// same reason: building it (the transform plus its JSON, ~1.6 KB) at init would
+// land on the start-up peak, which has under 2 KB of headroom on a Pro1. The
+// result topic is already subscribed since init, so the retained value from the
+// daemon's last hourly refresh is cached by now and the check below decides on
+// it; on a first deploy there is none yet and the decision waits for sunrise.
 function queueBootDailyCheck() {
   try {
+    queueTask(registerForecastSubscription);
     queueTask(handleDailyCheck);
   } catch (e) {
     log('boot daily check error:', e);
@@ -2988,11 +2993,10 @@ function finishContinueInit() {
   // queueTask takes a NAMED function, so this allocates no closure.
   queueTask(setupMQTT);
 
-  // #934: the forecast subscription is two more queued tasks, one each for the
-  // subscribe and the publish: nothing may follow an MQTT.subscribe() in the
-  // same call chain (#474).
+  // #934: its own queued task, and MQTT.subscribe() is the last thing in it:
+  // nothing may follow a subscribe in the same call chain (#474). The
+  // subscription itself is published later, from queueBootDailyCheck().
   queueTask(subscribeForecastResult);
-  queueTask(registerForecastSubscription);
 
   // Solar hysteresis (#405): re-evaluate periodically so staleness is
   // detected even if the daemon dies mid-hold-delay and no further MQTT

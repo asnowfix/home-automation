@@ -274,15 +274,16 @@ Mode is determined daily at sunrise via Open-Meteo forecast, stored in KVS (`sch
 ## Weather Forecast (Memory-Optimized)
 
 - URL built from device GPS coordinates via `Shelly.DetectLocation` and stored in `Script.storage`
-- Fetched once per day (date-gated)
-- Only the **max temperature** is retained in `STATE.maxForecastTemp`; the full array is discarded immediately to save memory
-- On error, forecast is skipped and current schedule mode is preserved
+- The pump does **not** fetch or parse the forecast (#934). Once per boot it publishes a subscription (URL, a small JS transform, 3600 s interval, result topic) to `myhome/fetch/subscribe`; the daemon's fetch proxy (`myhome/fetchproxy`, #465) polls Open-Meteo hourly, runs the transform and publishes `{max_temp_c, peak_hour, sunrise_h, sunset_h, ts}` retained on `myhome/fetch/<device id>/pool-forecast`
+- The pump subscribes to that topic and only caches the five numbers (`STATE.maxForecastTemp` etc.); an arriving forecast never decides the mode by itself, the daily check does (boot check at +90 s, then sunrise)
+- **Degraded mode** (daemon down, no value yet, a value older than 3 h by its own `ts`, or a payload that does not parse): the cache is left alone and `decideModeFromForecast()` keeps the last summer/winter decision (`winter` if it has never decided). The pump keeps filtering on its current window; only the daily re-centring pauses. A body the transform cannot use (malformed, truncated, no hourly data) makes it throw, so the daemon publishes nothing and the last retained value ages out instead of being refreshed
+- No retry if the location cannot be detected at boot (internet-optional): the forecast stays absent until the next boot, unless the daemon already holds the subscription
 
 ---
 
 ## Temperature-Proportional Scheduling
 
-Every morning at sunrise, `handleDailyCheck()` fetches the Open-Meteo forecast (which includes `hourly=temperature_2m&daily=sunrise,sunset`), computes how many hours the pump should run today, centres that window on the hottest forecast hour, and calls `Schedule.Update` to write absolute `HH:MM` timespecs for the morning-start and evening-stop schedules.
+Every morning at sunrise, `handleDailyCheck()` reads the cached Open-Meteo forecast (the URL carries `hourly=temperature_2m&daily=sunrise,sunset`), computes how many hours the pump should run today, centres that window on the hottest forecast hour, and calls `Schedule.Update` to write absolute `HH:MM` timespecs for the morning-start and evening-stop schedules.
 
 This replaces the old fixed `@sunrise+3h` / `@sunset` timespecs. The algorithm only applies in summer mode (above `temp-threshold`). Winter mode is unchanged.
 
@@ -345,7 +346,7 @@ At high speed (2900 rpm, 31 m³/h): `baseHours` = (46 × 5) / 31 ≈ 7.4 h — s
 
 ### Upgrade note — forecast URL migration
 
-Devices running a pre-#230 version of the script have a forecast URL without `daily=sunrise,sunset` in `Script.storage`. On the first `handleDailyCheck()` after upgrade, `ensureForecastUrl()` detects the missing `daily=` parameter, re-detects the device location, and rebuilds the URL. No manual intervention is needed.
+Devices running a pre-#230 version of the script have a forecast URL without `daily=sunrise,sunset` in `Script.storage`. On the first boot after upgrade, `registerForecastSubscription()` detects the missing `daily=` parameter, re-detects the device location, and rebuilds the URL. No manual intervention is needed.
 
 ---
 
@@ -519,7 +520,7 @@ advancing, rather than only inferring it from `STATE.runStartTs` staying put.
 |----------|-------|------|
 | Timers | 5 | ≤ 4 |
 | Event subscriptions | 5 | 1 (`addEventHandler`) |
-| MQTT subscriptions | 10 | ≤ 5 (up to 4 peer switch-status topics — see note below — + 1 solar-available topic when `solar-enabled`) |
+| MQTT subscriptions | 10 | ≤ 6 (up to 4 peer switch-status topics — see note below — + 1 solar-available topic when `solar-enabled` + 1 forecast result topic, #934) |
 | KVS keys | — | ≤ 28 config + 4 state |
 
 **Peer switch-status subscription count**: `ctl pool add`/`setupDevice()` writes *both* `pro3-id` and `pro1-id` KVS keys identically on every device in the mesh (including a device's own ID, when it is itself the pro3 or pro1). As a result, a Pro3 device subscribes to 1 pro1 topic *plus* 3 topics for its own switches (harmless but redundant self-subscription), and a Pro1 device subscribes to 3 pro3 topics *plus* 1 topic for its own switch — 4 peer subscriptions on either device type today, independent of this issue. Verified empirically at implementation time (not just estimated from the issue text, which assumed 2).

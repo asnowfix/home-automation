@@ -122,3 +122,10 @@ last-cleaned rule in #932 credits the regions only on outcome `done`. Tests:
   For the scheduler (#919): a mission paused on the dock looks "running" indefinitely.
 - Room clean of rooms 8 and 18 with the iRobot cloud hosts blocked on the NAS (#930 S3): room
   sync failed at start and the stored rooms were kept; the robot accepted the stored map version.
+
+## 2026-12-08: switch events record their `source` (for #916)
+
+The owner counts a light switched on by a person (wall input or web command) as presence. Switch
+events in `events.db` now carry the device-reported `source` (what triggered the output change), so
+a week of real values can show which ones mean "a person" before occupancy uses them. The owner has
+no indoor motion sensor: the BLU motion sensors are outdoors and must not count as presence.

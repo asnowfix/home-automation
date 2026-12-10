@@ -1,6 +1,6 @@
 # Attendance service (#916)
 
-> Last updated: 2026-12-10. Design written; no phase started.
+> Last updated: 2026-12-10. Design written; no phase started. Outdoor access point in scope.
 
 ## Goal
 
@@ -163,16 +163,19 @@ Wi-Fi interface per AP.
 | `attendance.quiet_after` | `MYHOME_ATTENDANCE_QUIET_AFTER` | `15m` |
 | `attendance.activity_devices` | `MYHOME_ATTENDANCE_ACTIVITY_DEVICES` | empty: inner-door sensors and gate devices, by device id |
 
-The access point login comes from `/var/lib/myhome/.env` only: `MYHOME_ATTENDANCE_AP_USERNAME` and
-`MYHOME_ATTENDANCE_AP_PASSWORD`. The device lists live in the NAS configuration, never in the
-repository.
+The indoor access points refuse the station list to an anonymous ubus session, so the client
+always calls `session.login`. Their login is optional configuration: `MYHOME_ATTENDANCE_AP_USERNAME`
+and `MYHOME_ATTENDANCE_AP_PASSWORD` in `/var/lib/myhome/.env`, needed only once a device password is
+set on them. The outdoor access point has its own web login, which is required:
+`MYHOME_ATTENDANCE_OUTDOOR_AP_USERNAME` and `MYHOME_ATTENDANCE_OUTDOOR_AP_PASSWORD`. The device lists
+live in the NAS configuration, never in the repository.
 
 ## Known gaps and risks
 
-- **The outdoor access point is not read.** It uses a different local API. A person outside whose
-  phone roams to it is not counted: `absent` can come while somebody is in the garden. Gate commands
-  and the 15 min quiet reduce this but do not cover it. The `StationSource` interface lets a second
-  implementation be added.
+- **The outdoor access point** (owner, 2026-12-10: in scope) uses a different local API, a web
+  login followed by JSON status pages, not ubus. It gets a second `StationSource` implementation,
+  designed once one authenticated read has shown its client-list format. Until then, a person
+  outside whose phone roams to it is not counted.
 - **Departures on foot** do not use the gate. `absent` then relies on the station count alone, which
   measured cleanly.
 - **Visitors' phones count as presence.** That is correct for "is anybody home".
@@ -191,7 +194,8 @@ repository.
 3. `stations.go` (keep-last, health, private-bit classification) and `activity.go`, with fakes.
 4. Service, topic, RPC, events, configuration, daemon wiring, off by default. Done when `make test`
    passes and the daemon starts with and without access points configured.
-5. **Shadow run on the NAS, 2 weeks**: enabled, published and recorded, read by nobody. The owner
+5. **Shadow run on the NAS, 2 weeks** (a standalone 14-day logger of the indoor station counts
+   started on 2026-12-10, before any code, to widen the evidence beyond one empty day): enabled, published and recorded, read by nobody. The owner
    notes real absences; compare with `attendance.changed`. Done when the false-absence count is
    known (target: none) and the departure and arrival latencies are measured.
 6. **Move the consumers**, one PR each, each on the shadow-run evidence and the owner's go-ahead:

@@ -130,6 +130,15 @@ var Flags struct {
 	SMTPTo                      string        // recipient address, or comma-separated list of addresses
 }
 
+// DayPlanFlags holds the day plan settings (#946), read by the daemon's
+// readDayPlanConfig. Kept out of Flags so concurrent option additions rebase
+// cleanly. None of them is a CLI flag.
+var DayPlanFlags struct {
+	AwayICalURL  string        // dayplan.away_ical_url: optional house away calendar; a secret, from .env only
+	Refresh      time.Duration // dayplan.refresh: period between calendar fetches and plan publications
+	FetchTimeout time.Duration // dayplan.fetch_timeout: timeout of one calendar fetch
+}
+
 var Via types.Channel
 
 func CommandLineContext(ctx context.Context) context.Context {

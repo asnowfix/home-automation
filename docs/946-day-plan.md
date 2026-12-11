@@ -1,6 +1,7 @@
 # Day plan service (#946)
 
-> Last updated: 2026-12-11. Phases 1-5 implemented on `feat/946-day-plan`; NAS check pending.
+> Last updated: 2026-12-11. Phases 1-5 done on `feat/946-day-plan` (package tests green); phase 6
+> (full `make test`) result on #946; phase 7 (NAS check) pending, coordinator/owner.
 
 ## Goal
 

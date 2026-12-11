@@ -35,7 +35,7 @@ Each property has a test (unit) or a measurement (NAS) that confirms it.
 3. **Honest about what it does not know.** Three states, not two: `present`, `absent`, `unknown`.
    `unknown` covers a source down, the minutes after a daemon start, and missing configuration. It is
    never turned into `absent`. Each consumer decides what `unknown` means for it (the vacuum: do not
-   start; the heaters: as `present`).
+   start; the heaters: keep the last state).
 4. **Restart-safe.** A daemon restart (every 2 days by design) starts in `unknown` and cannot produce
    `absent` until a full hold time of fresh samples has passed.
 5. **Measurable after the fact.** Every state change and every source outage is recorded in
@@ -204,11 +204,11 @@ live in the NAS configuration, never in the repository.
    started on 2026-12-10, before any code, to widen the evidence beyond one empty day): enabled, published and recorded, read by nobody. The owner
    notes real absences; compare with `attendance.changed`. Done when the false-absence count is
    known (target: none) and the departure and arrival latencies are measured.
-6. **Move the consumers**, one PR each, each on the shadow-run evidence and the owner's go-ahead:
-   the vacuum agenda (#919) reads `absent` instead of `myhome/occupancy/away`; the notice service
-   reads `State()`; the heaters' `myhome/occupancy` is derived from attendance (`occupied` unless
-   `absent`), keeping its payload so no device script changes. Then remove the box-host-list phone
-   detection and the `away` signal from `myhome/occupancy`.
+6. **Move the consumers**, one PR each, each on the shadow-run evidence and the owner's go-ahead,
+   as planned in #941: the vacuum agenda (#919) reads `absent` instead of `myhome/occupancy/away`;
+   the notice service reads `State()` for intruder detection. Heating does not follow live presence:
+   it moves to a day plan (days, from calendars and weekday defaults) and uses live presence only
+   for long absences (#941 steps 8 to 11).
 
 ## Dependencies
 

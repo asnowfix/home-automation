@@ -252,6 +252,12 @@ sfr:
 #   # The login belongs in .env (MYHOME_ATTENDANCE_AP_USERNAME/_PASSWORD).
 #   # Default: root with an empty password (no device password set).
 #   ap_username: root
+#   # Access points read over SNMP v2c instead (the OIDs are vendor-specific,
+#   # take them from the access point's MIB). The community is a secret:
+#   # MYHOME_SNMP_GET_COMMUNITY in .env, never in this file.
+#   snmp_access_points: ["192.168.1.12"]
+#   snmp_clients_oid: "1.3.6.1.4.1.99999.1.2"   # made-up example: column of client MACs
+#   snmp_count_oid: "1.3.6.1.4.1.99999.1.1.0"   # optional: client count cross-check
 
 # Robot vacuum (iRobot Roomba, local LAN; see docs/vacuum.md). Enabled once
 # MYHOME_VACUUM_BLID and MYHOME_VACUUM_PASSWORD are set — both belong in the

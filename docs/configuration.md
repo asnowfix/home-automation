@@ -693,7 +693,7 @@ The attendance service (#916, epic #941) answers "is anybody home?". Its first s
 - `wifi.stations_changed` on device `house`: the number of stations, of stations with a private (locally administered) address, as phones use, and of known devices, in all and per access point;
 - `wifi.ap_down` (after 4 failed polls in a row) and `wifi.ap_up`.
 
-Addresses of devices myhome does not know are counted, never stored or logged. The service is enabled when `attendance.access_points` is not empty. The access points must speak OpenWrt ubus JSON-RPC (`http://<ap>/ubus`).
+Addresses of devices myhome does not know are counted, never stored or logged. The service is enabled when `attendance.access_points` or `attendance.snmp_access_points` is not empty. The access points in `attendance.access_points` must speak OpenWrt ubus JSON-RPC (`http://<ap>/ubus`). Those in `attendance.snmp_access_points` are read over SNMP v2c (port 161, 3 s timeout, one retry): the client table is a vendor table, so its OID is configuration, never code. The agent gives no signal strength, so a phone seen by both kinds of access point counts once, on the ubus one. An SNMP access point with no client OID or no community is logged as an error and skipped.
 
 | Key | Env var | Default | Description |
 |-----|---------|---------|-------------|
@@ -701,6 +701,10 @@ Addresses of devices myhome does not know are counted, never stored or logged. T
 | `attendance.poll` | `MYHOME_ATTENDANCE_POLL` | `60s` | How often the station lists are read |
 | `attendance.ap_username` | `MYHOME_ATTENDANCE_AP_USERNAME` | `root` | ubus login of the access points |
 | `attendance.ap_password` | `MYHOME_ATTENDANCE_AP_PASSWORD` | empty | ubus password; empty for access points with no device password. Keep it in `.env` |
+| `attendance.snmp_access_points` | `MYHOME_ATTENDANCE_SNMP_ACCESS_POINTS` | — | Addresses of the access points read over SNMP (list; space-separated in the environment) |
+| `attendance.snmp_clients_oid` | `MYHOME_ATTENDANCE_SNMP_CLIENTS_OID` | — | OID of the table column whose values are the clients' MAC addresses; required with `attendance.snmp_access_points` |
+| `attendance.snmp_count_oid` | `MYHOME_ATTENDANCE_SNMP_COUNT_OID` | — | Optional OID of the scalar holding the number of clients. When set, a walk that disagrees with it is an error, so a mistyped client OID fails the access point (`wifi.ap_down`) instead of reading as an empty house |
+| `snmp.get_community` | `MYHOME_SNMP_GET_COMMUNITY` | — | Read-only SNMP v2c community. Secret: `.env` only, never logged |
 
 ## Robot Vacuum
 

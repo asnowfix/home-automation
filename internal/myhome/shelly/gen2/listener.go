@@ -87,6 +87,10 @@ func (l *Listener) handleNotifyStatus(ctx context.Context, payload []byte) error
 			Ts      float64  `json:"ts"`
 			APower  *float64 `json:"apower"`
 			Voltage *float64 `json:"voltage"`
+			// Source is what triggered the output change, as the device reports
+			// it (e.g. a wall input, HTTP_in, MQTT, a schedule, loopback). Kept
+			// so a person switching a light can be told from an automation (#916).
+			Source string `json:"source"`
 		}
 		if err := json.Unmarshal(raw, &sw); err != nil || sw.Output == nil {
 			continue
@@ -102,13 +106,16 @@ func (l *Listener) handleNotifyStatus(ctx context.Context, payload []byte) error
 			eventName = "switch.on"
 		}
 		var dataPtr *string
-		if sw.APower != nil || sw.Voltage != nil {
-			m := make(map[string]float64, 2)
+		if sw.APower != nil || sw.Voltage != nil || sw.Source != "" {
+			m := make(map[string]any, 3)
 			if sw.APower != nil {
 				m["apower"] = *sw.APower
 			}
 			if sw.Voltage != nil {
 				m["voltage"] = *sw.Voltage
+			}
+			if sw.Source != "" {
+				m["source"] = sw.Source
 			}
 			b, _ := json.Marshal(m)
 			s := string(b)

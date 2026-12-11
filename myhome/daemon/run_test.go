@@ -116,8 +116,13 @@ func TestVacuumConfigFromEnv(t *testing.T) {
 	if vacuumConfig().Wake {
 		t.Fatal("wake probe on without MYHOME_VACUUM_WAKE")
 	}
+	if !vacuumConfig().Bridge {
+		t.Fatal("MQTT bridge off without MYHOME_VACUUM_BRIDGE (on by default since #917)")
+	}
+	t.Setenv("MYHOME_VACUUM_BRIDGE", "false")
+	readVacuumConfig(newViper())
 	if vacuumConfig().Bridge {
-		t.Fatal("MQTT bridge on without MYHOME_VACUUM_BRIDGE")
+		t.Fatal("MYHOME_VACUUM_BRIDGE=false not read")
 	}
 	t.Setenv("MYHOME_VACUUM_BRIDGE", "true")
 	readVacuumConfig(newViper())

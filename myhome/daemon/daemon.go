@@ -260,7 +260,7 @@ func (d *daemon) Run() error {
 			12*time.Hour,
 			5*time.Minute,
 			[]string{"iPhone"},
-		)
+		).SetAwayAfter(options.Flags.OccupancyAwayAfter)
 
 		// Start Occupancy service
 		if err := d.occupancyService.Start(); err != nil {
@@ -399,6 +399,9 @@ func (d *daemon) Run() error {
 				go eventsTracker.Start(d.ctx)
 				go eventsSvc.Start(d.ctx)
 				log.Info("Events service started", "db", options.Flags.EventsDBPath, "retention", options.Flags.EventsRetention)
+				if d.occupancyService != nil {
+					d.occupancyService.SetEventRecorder(eventRecorder{events: eventsSvc})
+				}
 			}
 		} else {
 			log.Info("Events service disabled")
@@ -683,7 +686,7 @@ func (d *daemon) Run() error {
 			log.Info("Robot vacuum integration disabled (MYHOME_VACUUM_BLID / MYHOME_VACUUM_PASSWORD not set)")
 		}
 		if vacuumCfg.Bridge {
-			// The MQTT bridge (#782) is opt-in: MYHOME_VACUUM_BRIDGE.
+			// The MQTT bridge (#782), on by default (MYHOME_VACUUM_BRIDGE=false turns it off).
 			vacuumCfg.MQTT, vacuumCfg.Instance = mc, myhome.InstanceName
 		}
 		vacuumService, err := vacuum.NewService(d.ctx, log, vacuumStorage, vacuumCfg)
@@ -692,7 +695,11 @@ func (d *daemon) Run() error {
 			return err
 		}
 		if eventsSvc != nil {
-			vacuumService.SetEventRecorder(vacuumEventRecorder{events: eventsSvc})
+			vacuumService.SetEventRecorder(eventRecorder{events: eventsSvc})
+		}
+		// Agenda dry run (#917): record what the agenda would do on the away signal.
+		if err := vacuumService.WatchAway(d.ctx, mc, occupancy.AwayTopic); err != nil {
+			log.Error(err, "Vacuum agenda dry run: failed to watch the away signal")
 		}
 		vacuumService.RegisterHandlers()
 

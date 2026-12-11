@@ -243,6 +243,16 @@ sfr:
   username: ""
   password: ""
 
+# Attendance (#916): record the Wi-Fi stations of the access points (OpenWrt
+# ubus JSON-RPC) in the events database. Enabled when access_points is set.
+# Unknown devices' addresses are counted, never stored. See docs/configuration.md.
+# attendance:
+#   access_points: ["192.168.1.10", "192.168.1.11"]
+#   poll: 60s
+#   # The login belongs in .env (MYHOME_ATTENDANCE_AP_USERNAME/_PASSWORD).
+#   # Default: root with an empty password (no device password set).
+#   ap_username: root
+
 # Robot vacuum (iRobot Roomba, local LAN; see docs/vacuum.md). Enabled once
 # MYHOME_VACUUM_BLID and MYHOME_VACUUM_PASSWORD are set — both belong in the
 # daemon's .env (/var/lib/myhome/.env, prompted by `dpkg-reconfigure myhome`),

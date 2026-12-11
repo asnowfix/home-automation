@@ -491,6 +491,9 @@ func (d *daemon) Run() error {
 		}
 		log.Info("Started device manager", "manager", d.dm)
 
+		// Attendance (#916): record the access points' Wi-Fi stations.
+		startAttendance(d.ctx, log.WithName("attendance"), d.dm, eventsSvc)
+
 		// Start Gen2 NotifyEvent listener
 		if eventsSvc != nil && eventsTracker != nil {
 			gen2Listener := shellygen2l.NewListener(log.WithName("gen2"), mc, eventsSvc, eventsTracker)

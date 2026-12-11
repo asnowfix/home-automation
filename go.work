@@ -16,6 +16,7 @@ use (
 	./internal/shelly/scripts
 	./internal/tools
 	./myhome/alert
+	./myhome/attendance
 	./myhome/ctl
 	./myhome/ctl/blu
 	./myhome/ctl/blu/follow
@@ -35,19 +36,19 @@ use (
 	./myhome/daemon/watch
 	./myhome/devices
 	./myhome/devices/impl
+	./myhome/electricity
 	./myhome/events
 	./myhome/fetchproxy
 	./myhome/homedrive
+	./myhome/ical
 	./myhome/mqtt
 	./myhome/notice
 	./myhome/notify
 	./myhome/occupancy
-	./myhome/storage
-	./myhome/electricity
-	./myhome/ical
-	./myhome/weather
 	./myhome/rooms
+	./myhome/storage
 	./myhome/vacuum
+	./myhome/weather
 	./pkg/beem
 	./pkg/devices
 	./pkg/roomba
@@ -68,6 +69,7 @@ use (
 	./pkg/shelly/types
 	./pkg/shelly/wifi
 	./pkg/tapo
+	./pkg/ubus
 	./pkg/version
 	./tools/classify-events
 )

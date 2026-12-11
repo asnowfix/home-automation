@@ -751,6 +751,29 @@ pool:
 | `pool.device_id` | `MYHOME_POOL_DEVICE_ID` | `--pool-device-id` | — | Pool Shelly device ID (e.g. `shellyplus1pm-aabbccddeeff`) |
 | `pool.enabled` | `MYHOME_POOL_ENABLED` | `--enable-pool` | `false` | Enable pool runtime tracking |
 
+### Editing `pool-pump.js` configuration by hand (packed value)
+
+`pool-pump.js` reads its runtime configuration from **one** KVS value, `script/pool-pump/config`: a
+comma-separated list whose first element is the pack version (`1`), followed by the runtime fields in
+the order of `internal/shelly/scripts/pool-pump.schema.json` (everything except `speed`, which stays
+its own key, and the CLI-only keys). `ctl pool add`/`setup` writes it, after the per-key values. A
+device that only has the per-key values (an upgrade) is migrated by the script itself: on its first
+start it reads the per-key values and writes the packed value, but only if every read returned a
+value.
+
+**Once the packed value exists it wins**: editing a per-key value by hand
+(`ctl shelly kvs set <device> script/pool-pump/<key> ...`, other than `speed`) has no effect. To apply
+a hand edit, delete the packed value and restart the script, which rebuilds it from the per-key values:
+
+```bash
+go run ./myhome ctl shelly kvs delete <device>.local script/pool-pump/config
+go run ./myhome ctl shelly script stop <device>.local pool-pump.js
+go run ./myhome ctl shelly script start <device>.local pool-pump.js
+```
+
+The packed value is at most 253 characters (the Shelly KVS value limit in the Shelly docs; not checked
+on a device); the CLI refuses to write a longer one.
+
 ### Solar-driven pool pump
 
 Solar-driven pump control no longer lives in the daemon. As of the #401 redesign, `pool-pump.js`

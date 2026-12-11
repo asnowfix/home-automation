@@ -1,4 +1,7 @@
-# Attendance service (#916)
+# Attendance service (#916, epic #941)
+
+This plan covers the core service (#941 steps 0 to 5). The consumers (vacuum start and dock, notice
+service, heaters, presence calendar and day types) are planned in the epic #941.
 
 > Last updated: 2026-12-10. Design written; no phase started. Outdoor access point in scope.
 

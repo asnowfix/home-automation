@@ -68,8 +68,11 @@ house as present.
 
 ### Sources
 
-1. **Stations**: the number of stations with a private MAC address, summed over the configured
-   access points, polled every `poll` (60 s). The addresses are read, tested for the
+1. **Stations**: the number of distinct stations with a private MAC address over all configured
+   access points, indoor and outdoor, polled every `poll` (60 s). The access points are one pool: a
+   phone indoors may stay on the outdoor AP and a phone outside may stay on an indoor one (owner,
+   2026-12-11), so no AP means "inside" or "outside". Within one poll the addresses are
+   deduplicated (a phone roaming between two APs during the poll counts once), tested for the
    locally-administered bit (first octet `& 0x02`) and discarded. Only the count is kept.
 2. **Human activity**: any of
    - a Gen2 `input:` change;
@@ -166,7 +169,7 @@ Wi-Fi interface per AP.
 The indoor access points refuse the station list to an anonymous ubus session, so the client
 always calls `session.login`. Their login is optional configuration: `MYHOME_ATTENDANCE_AP_USERNAME`
 and `MYHOME_ATTENDANCE_AP_PASSWORD` in `/var/lib/myhome/.env`, needed only once a device password is
-set on them. The outdoor access point has its own web login, which is required:
+set on them (none is set today, so the default login is used). The outdoor access point has its own web login, which is required:
 `MYHOME_ATTENDANCE_OUTDOOR_AP_USERNAME` and `MYHOME_ATTENDANCE_OUTDOOR_AP_PASSWORD`. The device lists
 live in the NAS configuration, never in the repository.
 
@@ -174,8 +177,8 @@ live in the NAS configuration, never in the repository.
 
 - **The outdoor access point** (owner, 2026-12-10: in scope) uses a different local API, a web
   login followed by JSON status pages, not ubus. It gets a second `StationSource` implementation,
-  designed once one authenticated read has shown its client-list format. Until then, a person
-  outside whose phone roams to it is not counted.
+  designed once one authenticated read has shown its client-list format. Until then, a phone that
+  is associated to it, wherever its owner is, is not counted.
 - **Departures on foot** do not use the gate. `absent` then relies on the station count alone, which
   measured cleanly.
 - **Visitors' phones count as presence.** That is correct for "is anybody home".

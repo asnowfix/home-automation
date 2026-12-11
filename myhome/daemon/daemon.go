@@ -616,6 +616,9 @@ func (d *daemon) Run() error {
 				log.Info("iCal agenda fetcher started")
 			}
 
+			// Day plan (#946): day types per house and room, see dayplan.go
+			startDayPlan(d.ctx, log, mc, storage.DB(), roomsStorage)
+
 			// Register room.setup RPC backed by the device manager
 			if d.dm != nil {
 				rooms.RegisterSetupHandler(func(ctx context.Context, roomID string) (*myhome.RoomSetupResult, error) {

@@ -350,6 +350,30 @@ temperatures:
 - Comfort hours on weekends (Sat-Sun)
 - Same format as weekday
 
+## Day Plan
+
+The day plan (#946, epic #941) gives the day type of the house and of each room for today and the next 7 days. Heating works on days, not minutes: the plan is the day-scale input that #947 wires into the heaters. It runs with the temperature service (`enable_temperature_service`).
+
+Inputs, highest priority first:
+
+1. **House away calendar** (optional): a day covered entirely by one of its events is `away` for the house and every room. A departure evening or a return morning is not a whole day and keeps its weekday type.
+2. **Room booking calendars**: each room's existing `ical_url` (set with `temperature.set`). An all-day event makes that room `home-office` that day; the rest of the house keeps its weekday type. Timed events stay agenda slots on `myhome/rooms/<id>/agenda` and do not change the day type.
+3. **Weekday defaults** (`temperature.setweekdaydefault`), else `day-off` on Saturday and Sunday and `work-day` otherwise.
+
+`away` and `home-office` are proposed names, pending agreement in #947; until then no heater reads them.
+
+Output: retained JSON on `myhome/dayplan`, and the RPC verb `dayplan.get` returns the same document. Each day carries the input that decided it (`away-calendar`, `booking-calendar`, `weekday-default`), and each calendar reports `ok`, `last_success` and the last error, never its URL.
+
+Internet-optional: each fetch is bounded by `dayplan.fetch_timeout`. A failed fetch keeps that calendar's last good dates (31 days ahead, kept in `myhome.db`, so they survive a restart). A calendar that has never been fetched contributes nothing, and its days follow the weekday defaults. Recurrence rules (`RRULE`) are not expanded: only the first occurrence of a recurring event counts.
+
+| Key | Environment | Default | Meaning |
+|---|---|---|---|
+| `dayplan.away_ical_url` | `MYHOME_DAYPLAN_AWAY_ICAL_URL` | empty (no away calendar) | Private iCal address of the house away calendar. It is a secret: set it in `.env` only, never in the config file or on the command line |
+| `dayplan.refresh` | `MYHOME_DAYPLAN_REFRESH` | `1h` | How often the calendars are fetched and the plan published; it is also republished just after midnight |
+| `dayplan.fetch_timeout` | `MYHOME_DAYPLAN_FETCH_TIMEOUT` | `30s` | Timeout of one calendar fetch |
+
+None of these is a command-line flag.
+
 ## Usage Examples
 
 ### 1. Development (config file)

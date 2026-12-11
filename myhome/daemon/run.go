@@ -366,6 +366,9 @@ var runCmd = &cobra.Command{
 		// password are set. See readVacuumConfig.
 		readVacuumConfig(v)
 
+		// Day plan (#946): see readDayPlanConfig in dayplan.go.
+		readDayPlanConfig(v)
+
 		// Store Viper instance in global options for daemon to use
 		options.ViperConfig = v
 

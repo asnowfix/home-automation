@@ -72,3 +72,9 @@ const (
 	NormallyClosedKey Key = "normally-closed"
 	RoomIdKey         Key = "room-id"
 )
+
+// Day plan verbs (#946), kept in their own block so concurrent additions to
+// the main Verb block rebase cleanly.
+const (
+	DayPlanGet Verb = "dayplan.get"
+)

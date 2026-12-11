@@ -3,7 +3,7 @@
 This plan covers the core service (#941 steps 0 to 5). The consumers (vacuum start and dock, notice
 service, heaters, presence calendar and day types) are planned in the epic #941.
 
-> Last updated: 2026-12-11. Phase 1 done; phase 2 code done, NAS pending.
+> Last updated: 2026-12-11. Phase 1 done; phase 2 code done, NAS pending; phase 4 done.
 
 ## Goal
 
@@ -213,6 +213,16 @@ from the access points (the indoor ones first).
 4. `decide.go` and its table tests: no `absent` before the hold after start; no `absent` while
    unhealthy; a gap shorter than the hold gives no `absent`; each activity source ends `absent`; a
    re-reported door state does not count; `unknown` never becomes `absent` directly.
+   ✅ DONE: `myhome/attendance/decide.go` (`Machine`: `NewMachine`, `Sample`, `Activity`, `Tick`,
+   `Status`; `ActivityFilter.Classify` for the activity sources), tests in `decide_test.go`. Choices
+   made where the rules above leave room, each covered by a test:
+   - losing health resets the station hold (stations not seen are not "0 stations") and pauses the
+     quiet hold, so after any outage `absent` needs a fresh `stations_absent_after` of healthy samples;
+   - positive evidence wins over health: a non-zero count from the sources still up, or activity,
+     gives `present` while a source is down; `present` then holds for `quiet_after` after the last
+     activity before it falls to `unknown`;
+   - the first state of a door sensor or input seen after a start is a baseline, not a change;
+   - any switch change on a configured activity device is a gate command, whatever its `source`.
 5. Service: topic, RPC, events, configuration, off by default, fed by the collector and the
    activity listeners. Done when `make test` passes and the daemon starts with and without access
    points configured.

@@ -3,7 +3,7 @@
 This plan covers the core service (#941 steps 0 to 5). The consumers (vacuum start and dock, notice
 service, heaters, presence calendar and day types) are planned in the epic #941.
 
-> Last updated: 2026-12-10. Design written; no phase started. Outdoor access point in scope.
+> Last updated: 2026-12-11. Phase 1 done; phase 2 code done, NAS pending.
 
 ## Goal
 
@@ -192,19 +192,34 @@ live in the NAS configuration, never in the repository.
 
 ## Phases
 
-1. `pkg/ubus` client and tests (fake server: login, re-login on denied session, one failed login
-   stops, timeout, no secret in logs). Done when `make test` passes.
-2. `decide.go` and its table tests: no `absent` before the hold after start; no `absent` while
+Owner, 2026-12-11: event collection comes first, starting with the devices' Wi-Fi online status read
+from the access points (the indoor ones first).
+
+1. `pkg/ubus` client and tests (fake server: login, session reuse, re-login on a refused session,
+   one refused login stops, timeout, no secret in errors). ✅ DONE
+2. **Wi-Fi station collector** (`myhome/attendance/wifi.go`, `ubus.go`), wired into the daemon,
+   configured by `attendance.access_points`, off when empty. It records:
+   - `wifi.connected` / `wifi.disconnected` (after 2 good polls missing) / `wifi.roamed` for devices
+     myhome knows by MAC, silent at the first poll after a start;
+   - `wifi.stations_changed` on device `house`: total, private and known counts, in all and per
+     access point, plus the access points not answering;
+   - `wifi.ap_down` after 4 failed polls in a row (keep-last for 3), `wifi.ap_up`.
+
+   Unknown addresses are counted, never stored. Done when `make test` passes; then on the NAS:
+   configured with the indoor access points, events checked in `events.db`. Code ✅ DONE, NAS pending.
+3. Other collection gaps for attendance: check that Gen2 `input:` changes, BLU door state changes and
+   BLU buttons are all in `events.db` (switch `source` is since `5045ab57`); outdoor access point
+   source (web login, needs its credentials).
+4. `decide.go` and its table tests: no `absent` before the hold after start; no `absent` while
    unhealthy; a gap shorter than the hold gives no `absent`; each activity source ends `absent`; a
    re-reported door state does not count; `unknown` never becomes `absent` directly.
-3. `stations.go` (keep-last, health, private-bit classification) and `activity.go`, with fakes.
-4. Service, topic, RPC, events, configuration, daemon wiring, off by default. Done when `make test`
-   passes and the daemon starts with and without access points configured.
-5. **Shadow run on the NAS, 2 weeks** (a standalone 14-day logger of the indoor station counts
-   started on 2026-12-10, before any code, to widen the evidence beyond one empty day): enabled, published and recorded, read by nobody. The owner
+5. Service: topic, RPC, events, configuration, off by default, fed by the collector and the
+   activity listeners. Done when `make test` passes and the daemon starts with and without access
+   points configured.
+6. **Shadow run on the NAS, 2 weeks**: enabled, published and recorded, read by nobody. The owner
    notes real absences; compare with `attendance.changed`. Done when the false-absence count is
    known (target: none) and the departure and arrival latencies are measured.
-6. **Move the consumers**, one PR each, each on the shadow-run evidence and the owner's go-ahead,
+7. **Move the consumers**, one PR each, each on the shadow-run evidence and the owner's go-ahead,
    as planned in #941: the vacuum agenda (#919) reads `absent` instead of `myhome/occupancy/away`;
    the notice service reads `State()` for intruder detection. Heating does not follow live presence:
    it moves to a day plan (days, from calendars and weekday defaults) and uses live presence only

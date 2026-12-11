@@ -107,6 +107,10 @@ var Flags struct {
 	SolarStaleAfter             time.Duration // solar aggregator: a source's last reading older than this is excluded from the sum
 	SFRUsername                 string        // SFR box account username; from .env, never a flag
 	SFRPassword                 string        // SFR box account password; from .env, never a flag
+	AttendanceAccessPoints      []string      // attendance.access_points: ubus access points whose stations are recorded (#916); never a flag
+	AttendancePoll              time.Duration // attendance.poll: station-list poll period
+	AttendanceAPUsername        string        // attendance.ap_username: ubus login of the access points; from .env, never a flag
+	AttendanceAPPassword        string        // attendance.ap_password: ubus password of the access points (may be empty); from .env, never a flag
 	VacuumBLID                  string        // robot vacuum id (BLID); from .env, never a flag
 	VacuumPassword              string        // robot vacuum local password; from .env, never a flag
 	VacuumHost                  string        // robot vacuum fixed address; empty = discovery by BLID; never a flag

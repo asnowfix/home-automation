@@ -358,6 +358,10 @@ var runCmd = &cobra.Command{
 		options.Flags.SFRPassword = v.GetString("sfr.password")
 		sfr.Init(options.Flags.SFRUsername, options.Flags.SFRPassword)
 
+		// Attendance (#916): access points whose Wi-Fi stations are recorded.
+		// Like Beem/SFR, never CLI flags; the login belongs in .env.
+		readAttendanceConfig(v)
+
 		// Robot vacuum (#626): enabled automatically when both BLID and
 		// password are set. See readVacuumConfig.
 		readVacuumConfig(v)
@@ -378,6 +382,21 @@ var runCmd = &cobra.Command{
 		log.Info("Running in foreground")
 		return daemon.Run()
 	},
+}
+
+// readAttendanceConfig loads the attendance settings (#916). Viper reads
+// MYHOME_ATTENDANCE_ACCESS_POINTS (space-separated), MYHOME_ATTENDANCE_POLL,
+// MYHOME_ATTENDANCE_AP_USERNAME and MYHOME_ATTENDANCE_AP_PASSWORD from the
+// environment (the packaged daemon's .env) or the config file. The access
+// points' ubus login defaults to root with an empty password, which is what
+// an OpenWrt-based access point with no device password accepts.
+func readAttendanceConfig(v *viper.Viper) {
+	v.SetDefault("attendance.poll", "60s")
+	v.SetDefault("attendance.ap_username", "root")
+	options.Flags.AttendanceAccessPoints = v.GetStringSlice("attendance.access_points")
+	options.Flags.AttendancePoll = v.GetDuration("attendance.poll")
+	options.Flags.AttendanceAPUsername = v.GetString("attendance.ap_username")
+	options.Flags.AttendanceAPPassword = v.GetString("attendance.ap_password")
 }
 
 // readVacuumConfig loads the robot vacuum settings. Viper reads

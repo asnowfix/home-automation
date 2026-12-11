@@ -685,6 +685,23 @@ Credentials for the SFR home gateway. Authentication is skipped when either valu
 | `sfr.username` | `MYHOME_SFR_USERNAME` | — | SFR box admin username |
 | `sfr.password` | `MYHOME_SFR_PASSWORD` | — | SFR box admin password |
 
+## Attendance
+
+The attendance service (#916, epic #941) answers "is anybody home?". Its first source records the Wi-Fi stations of the house's access points in the events database, every `attendance.poll`:
+
+- `wifi.connected`, `wifi.disconnected` and `wifi.roamed` for devices myhome knows by MAC address (Shelly devices and the like);
+- `wifi.stations_changed` on device `house`: the number of stations, of stations with a private (locally administered) address, as phones use, and of known devices, in all and per access point;
+- `wifi.ap_down` (after 4 failed polls in a row) and `wifi.ap_up`.
+
+Addresses of devices myhome does not know are counted, never stored or logged. The service is enabled when `attendance.access_points` is not empty. The access points must speak OpenWrt ubus JSON-RPC (`http://<ap>/ubus`).
+
+| Key | Env var | Default | Description |
+|-----|---------|---------|-------------|
+| `attendance.access_points` | `MYHOME_ATTENDANCE_ACCESS_POINTS` | — | Addresses of the access points (list; space-separated in the environment) |
+| `attendance.poll` | `MYHOME_ATTENDANCE_POLL` | `60s` | How often the station lists are read |
+| `attendance.ap_username` | `MYHOME_ATTENDANCE_AP_USERNAME` | `root` | ubus login of the access points |
+| `attendance.ap_password` | `MYHOME_ATTENDANCE_AP_PASSWORD` | empty | ubus password; empty for access points with no device password. Keep it in `.env` |
+
 ## Robot Vacuum
 
 The iRobot Roomba integration (see [`docs/vacuum.md`](vacuum.md)) is enabled automatically when both `vacuum.blid` and `vacuum.password` are set and non-empty; there is no separate enable flag. Without them the daemon logs `Robot vacuum integration disabled`, opens no robot connection, and `vacuum.list` returns no robot.

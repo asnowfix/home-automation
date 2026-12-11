@@ -448,3 +448,12 @@ var signatures map[Verb]MethodSignature = map[Verb]MethodSignature{
 		},
 	},
 }
+
+// Day plan signatures (#946), registered in their own init so concurrent
+// additions to the signatures literal rebase cleanly.
+func init() {
+	signatures[DayPlanGet] = MethodSignature{
+		NewParams: func() any { return nil },
+		NewResult: func() any { return &DayPlan{} },
+	}
+}

@@ -253,6 +253,9 @@ func (s *Service) recordTracked(r *robot, evs []trackedEvent) {
 	s.mu.Unlock()
 	for _, e := range evs {
 		s.log.Info("Robot event", "robot", name, "event", e.name, "data", e.data)
+		if e.name == MissionEndedEvent {
+			s.creditMission(r, e.data) // #918: only a mission that ended done credits a room
+		}
 		if rec == nil {
 			continue
 		}

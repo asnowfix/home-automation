@@ -46,6 +46,18 @@ func (s *Service) RegisterHandlers() {
 	myhome.RegisterMethodHandler(myhome.VacuumRoomsSync, func(ctx context.Context, in any) (any, error) {
 		return s.SyncRooms(ctx, in.(*myhome.VacuumParams).Robot)
 	})
+	myhome.RegisterMethodHandler(myhome.VacuumAgendaGet, func(ctx context.Context, in any) (any, error) {
+		return s.AgendaGet(in.(*myhome.VacuumParams).Robot)
+	})
+	myhome.RegisterMethodHandler(myhome.VacuumAgendaSet, func(ctx context.Context, in any) (any, error) {
+		return s.AgendaSet(ctx, in.(*myhome.VacuumAgendaSetParams))
+	})
+	myhome.RegisterMethodHandler(myhome.VacuumAgendaSkip, func(ctx context.Context, in any) (any, error) {
+		return s.AgendaSkip(ctx, in.(*myhome.VacuumAgendaSkipParams))
+	})
+	myhome.RegisterMethodHandler(myhome.VacuumAgendaEnable, func(ctx context.Context, in any) (any, error) {
+		return s.AgendaEnable(in.(*myhome.VacuumAgendaEnableParams))
+	})
 	myhome.RegisterMethodHandler(myhome.VacuumExport, func(ctx context.Context, _ any) (any, error) {
 		return s.store.Export()
 	})

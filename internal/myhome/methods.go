@@ -431,6 +431,38 @@ var signatures map[Verb]MethodSignature = map[Verb]MethodSignature{
 			return &VacuumRoomsSyncResult{}
 		},
 	},
+	VacuumAgendaGet: {
+		NewParams: func() any {
+			return &VacuumParams{}
+		},
+		NewResult: func() any {
+			return &VacuumAgendaResult{}
+		},
+	},
+	VacuumAgendaSet: {
+		NewParams: func() any {
+			return &VacuumAgendaSetParams{}
+		},
+		NewResult: func() any {
+			return &VacuumAgendaResult{}
+		},
+	},
+	VacuumAgendaSkip: {
+		NewParams: func() any {
+			return &VacuumAgendaSkipParams{}
+		},
+		NewResult: func() any {
+			return &VacuumAgendaResult{}
+		},
+	},
+	VacuumAgendaEnable: {
+		NewParams: func() any {
+			return &VacuumAgendaEnableParams{}
+		},
+		NewResult: func() any {
+			return &VacuumAgendaResult{}
+		},
+	},
 	VacuumExport: {
 		NewParams: func() any {
 			return nil

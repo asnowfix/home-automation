@@ -207,6 +207,36 @@ clears it; the `ROOM` column of `vacuum rooms` shows it (`-` when unassigned).
   id, which readers must treat as unassigned.
 - A stale area may be assigned (to repair a mapping), but is still never cleaned.
 
+## Agenda (#918, campaign #839)
+
+The agenda says which rooms the robot cleans when the house is empty. It is stored in `myhome.db`
+(tables `vacuum_agenda_rooms`, `vacuum_agenda_settings`, `vacuum_agenda_runs`) and edited over RPC
+(`vacuum.agenda.get|set|skip|enable`) or the CLI:
+
+```
+myhome ctl vacuum agenda                                  # show: the next session first
+myhome ctl vacuum agenda set kitchen:daily lounge bedroom # replace the agenda, in this order
+myhome ctl vacuum agenda skip lounge --days 3             # skip a room (default 24 h); --clear lifts it
+myhome ctl vacuum agenda enable                           # the automation is off until enabled
+```
+
+- A **session** is the `daily` rooms (the kitchen) not cleaned yet today, plus the next 2 `rotation`
+  rooms: the ones whose **last successful clean** is the oldest (never cleaned counts as oldest; ties
+  break on the order given to `agenda set`). There is no rotation pointer.
+- The last clean moves only when a mission that cleaned the room **ended `done`**. An abort, stuck,
+  stop, an interruption because someone came home, or a mission that did not complete never moves it,
+  so the same room is tried again. A room counts as cleaned when every one of its usable areas was in
+  the mission; a whole-home clean that ends `done` credits every agenda room that has an area. Missions
+  started by hand or from the iRobot app count too.
+- A room with no robot area assigned, only stale areas, or skipped is listed last with its reason and
+  is never part of a session.
+- `vacuum.agenda.get` also returns each room's median cleaning time, from the room's last 9 timed
+  single-room missions (kept in `vacuum_agenda_runs`, not in `events.db`, so the 90-day retention does
+  not erase a rarely cleaned room).
+- For the scheduler (#919): `Service.AgendaPlan` lists the session (`InSession`, in `Order`),
+  `AgendaCleaned` records a successful clean and `AgendaAttempted` records a mission that did not
+  complete without touching the last clean.
+
 ## Finding the robot
 
 The robot's address comes from DHCP and **does change**: it has moved from .74 to .50 before.

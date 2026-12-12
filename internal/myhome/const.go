@@ -64,6 +64,10 @@ const (
 	VacuumRoomAssign              Verb = "vacuum.roomassign"
 	VacuumExport                  Verb = "vacuum.export"
 	VacuumImport                  Verb = "vacuum.import"
+	VacuumAgendaGet               Verb = "vacuum.agenda.get"
+	VacuumAgendaSet               Verb = "vacuum.agenda.set"
+	VacuumAgendaSkip              Verb = "vacuum.agenda.skip"
+	VacuumAgendaEnable            Verb = "vacuum.agenda.enable"
 )
 
 type Key string

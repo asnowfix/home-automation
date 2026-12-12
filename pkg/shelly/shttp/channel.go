@@ -4,12 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"github.com/asnowfix/home-automation/pkg/shelly/types"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
-	"github.com/asnowfix/home-automation/pkg/shelly/types"
 	"strconv"
 	"time"
 
@@ -36,6 +37,17 @@ func formatHost(host string) string {
 	return host
 }
 
+// StatusError is returned when the device answered with an HTTP error status. The device is
+// reachable, so this must not trigger host re-resolution or the MQTT fallback.
+type StatusError struct {
+	Code   int
+	Status string
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("http client error %d (%s)", e.Code, e.Status)
+}
+
 func (ch *HttpChannel) callE(ctx context.Context, device types.Device, verb types.MethodHandler, out any, params any) (any, error) {
 	var res *http.Response
 	var err error
@@ -56,6 +68,10 @@ func (ch *HttpChannel) callE(ctx context.Context, device types.Device, verb type
 	}
 
 	res, err = dial()
+	var statusErr *StatusError
+	if errors.As(err, &statusErr) {
+		return nil, err
+	}
 	if err != nil {
 		log.Error(err, "HTTP error - re-resolving host before falling back to MQTT", "device_id", device.Id())
 		device.ClearHost()
@@ -133,7 +149,7 @@ func (ch *HttpChannel) getE(ctx context.Context, host string, cmd string, params
 
 	if res.StatusCode >= 400 {
 		res.Body.Close()
-		err = fmt.Errorf("http client error %d (%s)", res.StatusCode, res.Status)
+		err = &StatusError{Code: res.StatusCode, Status: res.Status}
 		return nil, err
 	}
 
@@ -208,7 +224,7 @@ func (ch *HttpChannel) postE(ctx context.Context, host string, hm string, cmd st
 
 	if res.StatusCode >= 400 {
 		res.Body.Close()
-		err = fmt.Errorf("http client error %d (%s)", res.StatusCode, res.Status)
+		err = &StatusError{Code: res.StatusCode, Status: res.Status}
 		return nil, err
 	}
 

@@ -1,6 +1,6 @@
 # 918: vacuum agenda storage, vacuum.agenda.* RPC and CLI
 
-> Last updated: 2026-12-12 (plan written, nothing built yet)
+> Last updated: 2026-12-12 (phases 1-4 done; phase 5, full make test, running)
 
 Issue #918, child of the vacuum agenda campaign #839 (epic #606). Out of scope: the
 scheduler (#919), the manual "I'm leaving" trigger (#959), the panel (#920), map geometry
@@ -73,10 +73,10 @@ signatures in `methods.go` (and `methods_test.go`); handlers in `myhome/vacuum/r
 
 ## Phases
 
-1. Plan + types, verbs, signatures. 
-2. Storage + selection + tests.
-3. Handlers + mission credit + tests.
-4. CLI + tests, docs/vacuum.md.
+1. Plan + types, verbs, signatures. DONE
+2. Storage + selection + tests. DONE
+3. Handlers + mission credit + tests. DONE
+4. CLI + tests, docs/vacuum.md. DONE
 5. Full `make test` in the background.
 
 ## Open questions for the owner

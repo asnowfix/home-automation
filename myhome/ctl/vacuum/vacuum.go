@@ -39,7 +39,7 @@ configured robot, see MYHOME_VACUUM_* in docs/configuration.md).`,
 
 func init() {
 	Cmd.PersistentFlags().StringVarP(&robotFlag, "robot", "r", "", "robot name or id (default: the configured robot)")
-	Cmd.AddCommand(listCmd, statusCmd, cleanCmd, roomsCmd, pairCmd)
+	Cmd.AddCommand(listCmd, statusCmd, cleanCmd, roomsCmd, pairCmd, agendaCmd)
 	for _, c := range []struct{ name, short string }{
 		{"stop", "Stop the current mission"},
 		{"pause", "Pause the current mission"},

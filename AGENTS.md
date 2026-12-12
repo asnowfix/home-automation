@@ -880,6 +880,12 @@ mac, err := blu.ResolveMac(ctx, identifier)
   - `blu-publisher.js`: BLE to MQTT publisher
   - `watchdog.js`: MQTT connection watchdog
 
+### Setup: channel choice and Matter
+
+- **Channel.** `setup` talks to a device over **HTTP when it has an address**, and over MQTT only for a device known by id alone. `IsMqttReady()` means *our* broker client is connected, not that the device is on the broker: a brand-new device (MQTT not yet configured, which is what `setup` is for) never answers on `myhome/rpc` (#963).
+- **HTTP status errors are not connectivity failures.** A device answering 4xx/5xx is reachable; `shttp` returns a `*StatusError` and keeps the host. Only transport errors trigger host re-resolution and the MQTT fallback.
+- **Matter.** Matter takes a large share of the scarce RAM, so setup **disables it on every device that exposes it**. A device without Matter simply lacks the `Matter.*` API (listed in `Shelly.GetDeviceInfo`). A failure of the Matter step is therefore **non-fatal**: it is logged and setup continues. Observed once (2026-12-12, #963): `Matter.SetConfig` answered HTTP 500 right after the firmware update in the same run and succeeded on the next run, so expect a transient failure there.
+
 ### Command Structure
 
 - `myhome/ctl/shelly/script/`: Shelly script management commands

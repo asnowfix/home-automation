@@ -404,7 +404,8 @@ func (s *Service) creditMission(r *robot, data map[string]any) {
 	now := s.clock()
 	for _, id := range credited {
 		m := 0
-		if regions != nil && len(credited) == 1 {
+		// Alone: the mission's regions are exactly this room's areas.
+		if regions != nil && len(credited) == 1 && len(regions) == len(areas[id]) {
 			m = minutes
 		}
 		if err := s.agendaCleaned(r, id, now, m); err != nil {

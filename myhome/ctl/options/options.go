@@ -114,6 +114,7 @@ var Flags struct {
 	AttendanceSNMPAccessPoints  []string      // attendance.snmp_access_points: SNMP access points whose stations are recorded (#943); never a flag
 	AttendanceSNMPClientsOID    string        // attendance.snmp_clients_oid: client-MAC column walked on the SNMP access points (vendor OID, configuration only)
 	AttendanceSNMPCountOID      string        // attendance.snmp_count_oid: optional client-count scalar used as a cross-check
+	AttendanceDisconnectAfter   time.Duration // attendance.disconnect_after: how long a known device must be missing before wifi.disconnected (#958)
 	SNMPGetCommunity            string        // snmp.get_community: read-only SNMP v2c community; secret, from .env, never a flag
 	VacuumBLID                  string        // robot vacuum id (BLID); from .env, never a flag
 	VacuumPassword              string        // robot vacuum local password; from .env, never a flag

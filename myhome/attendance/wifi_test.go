@@ -92,11 +92,98 @@ func TestPoll_BaselineThenConnectRoamDisconnect(t *testing.T) {
 
 	b.list = nil
 	if evs = c.Poll(ctx, now); find(evs, DisconnectedEvent) != nil {
-		t.Fatalf("disconnected after one missing poll: %v", names(evs))
+		t.Fatalf("disconnected on the first missing poll: %v", names(evs))
 	}
-	evs = c.Poll(ctx, now)
+	evs = c.Poll(ctx, now.Add(DefaultDisconnectAfter))
 	if e := find(evs, DisconnectedEvent); e == nil || e.DeviceID != "shelly-1" {
 		t.Fatalf("disconnect events = %v", names(evs))
+	}
+}
+
+func TestPoll_GapShorterThanDisconnectAfterIsSilent(t *testing.T) {
+	a := &fakeSource{name: "a", list: []Station{st(phoneMAC, -60), st(shellyMAC, -50)}}
+	c := NewWifiCollector(logr.Discard(), []StationSource{a}, index, nil)
+	ctx, now := context.Background(), time.Unix(0, 0)
+	c.Poll(ctx, now) // baseline
+
+	a.list = []Station{st(phoneMAC, -60)}
+	for _, m := range []int{1, 3, 5} {
+		if evs := c.Poll(ctx, now.Add(time.Duration(m)*time.Minute)); len(evs) != 0 {
+			t.Fatalf("minute %d: events %v, want none (known count alone is not recorded)", m, names(evs))
+		}
+	}
+	a.list = []Station{st(phoneMAC, -60), st(shellyMAC, -50)}
+	if evs := c.Poll(ctx, now.Add(6*time.Minute)); len(evs) != 0 {
+		t.Fatalf("back after 5 min: events %v, want none", names(evs))
+	}
+
+	// The gap clock restarted: a later gap is measured from its own start.
+	a.list = []Station{st(phoneMAC, -60)}
+	c.Poll(ctx, now.Add(10*time.Minute))
+	if evs := c.Poll(ctx, now.Add(10*time.Minute+DefaultDisconnectAfter-time.Minute)); find(evs, DisconnectedEvent) != nil {
+		t.Fatalf("disconnected before disconnect_after: %v", names(evs))
+	}
+}
+
+func TestPoll_GapOfDisconnectAfterThenReturn(t *testing.T) {
+	a := &fakeSource{name: "a", list: []Station{st(phoneMAC, -60), st(shellyMAC, -50)}}
+	c := NewWifiCollector(logr.Discard(), []StationSource{a}, index, nil)
+	c.SetDisconnectAfter(10 * time.Minute)
+	ctx, now := context.Background(), time.Unix(0, 0)
+	c.Poll(ctx, now)
+
+	a.list = []Station{st(phoneMAC, -60)}
+	c.Poll(ctx, now.Add(time.Minute))
+	evs := c.Poll(ctx, now.Add(11*time.Minute))
+	if e := find(evs, DisconnectedEvent); e == nil || e.DeviceID != "shelly-1" {
+		t.Fatalf("disconnect events = %v", names(evs))
+	}
+	if evs = c.Poll(ctx, now.Add(12*time.Minute)); find(evs, DisconnectedEvent) != nil {
+		t.Fatalf("disconnected twice: %v", names(evs))
+	}
+
+	a.list = []Station{st(phoneMAC, -60), st(shellyMAC, -50)}
+	evs = c.Poll(ctx, now.Add(13*time.Minute))
+	if e := find(evs, ConnectedEvent); e == nil || e.DeviceID != "shelly-1" {
+		t.Fatalf("connect events = %v", names(evs))
+	}
+}
+
+func TestPoll_StationsChangedOnlyWhenItMatters(t *testing.T) {
+	a := &fakeSource{name: "a", list: []Station{st(phoneMAC, -60)}}
+	b := &fakeSource{name: "b"}
+	c := NewWifiCollector(logr.Discard(), []StationSource{a, b}, index, nil)
+	ctx, now := context.Background(), time.Unix(0, 0)
+	c.Poll(ctx, now) // baseline
+
+	// Total and known change, private does not: nothing recorded.
+	a.list = []Station{st(phoneMAC, -60), st(laptopMAC, -40), st(shellyMAC, -50)}
+	if evs := c.Poll(ctx, now); find(evs, StationsChangedEvent) != nil {
+		t.Fatalf("total/known change alone recorded: %v", names(evs))
+	}
+
+	// Private count changes: recorded, with the other counts in the data.
+	a.list = nil
+	evs := c.Poll(ctx, now)
+	e := find(evs, StationsChangedEvent)
+	if e == nil || e.Data["private"] != 0 || e.Data["total"] != 0 {
+		t.Fatalf("private change events = %v", names(evs))
+	}
+
+	// An access point going down is recorded once, and its return too.
+	b.err = errors.New("timeout")
+	for i := 0; i < keepLast; i++ {
+		if evs = c.Poll(ctx, now); find(evs, StationsChangedEvent) != nil {
+			t.Fatalf("recorded while keeping the last list: %v", names(evs))
+		}
+	}
+	evs = c.Poll(ctx, now)
+	if e = find(evs, StationsChangedEvent); e == nil || len(e.Data["down"].([]string)) != 1 {
+		t.Fatalf("ap down events = %v", names(evs))
+	}
+	b.err = nil
+	if e = find(c.Poll(ctx, now), StationsChangedEvent); e == nil {
+		t.Fatal("access point back: stations_changed not recorded")
 	}
 }
 
@@ -156,26 +243,29 @@ func TestPoll_APFailuresKeepLastThenDown(t *testing.T) {
 	c := NewWifiCollector(logr.Discard(), []StationSource{a}, index, nil)
 	ctx, now := context.Background(), time.Unix(0, 0)
 	c.Poll(ctx, now)
+	// Every later poll is a minute apart and the outage outlasts
+	// DefaultDisconnectAfter, so only the down-AP rule keeps the device.
+	step := DefaultDisconnectAfter / 2
 
 	a.err = errors.New("timeout")
 	for i := 1; i <= keepLast; i++ {
-		if evs := c.Poll(ctx, now); len(evs) != 0 {
+		if evs := c.Poll(ctx, now.Add(1*step)); len(evs) != 0 {
 			t.Fatalf("failure %d: events %v, want none (keep the last list)", i, names(evs))
 		}
 	}
-	evs := c.Poll(ctx, now)
+	evs := c.Poll(ctx, now.Add(2*step))
 	if e := find(evs, APDownEvent); e == nil || e.DeviceID != "a" || e.Severity != "warn" {
 		t.Fatalf("down events = %v", names(evs))
 	}
 	if find(evs, DisconnectedEvent) != nil {
 		t.Errorf("a device on a silent access point is unknown, not disconnected: %v", names(evs))
 	}
-	if evs = c.Poll(ctx, now); len(evs) != 0 {
+	if evs = c.Poll(ctx, now.Add(3*step)); len(evs) != 0 {
 		t.Errorf("ap_down recorded twice: %v", names(evs))
 	}
 
 	a.err = nil
-	evs = c.Poll(ctx, now)
+	evs = c.Poll(ctx, now.Add(4*step))
 	if find(evs, APUpEvent) == nil {
 		t.Fatalf("up events = %v", names(evs))
 	}

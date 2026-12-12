@@ -41,6 +41,7 @@ func startAttendance(ctx context.Context, log logr.Logger, dm *impl.DeviceManage
 		log.Info("Events service disabled: Wi-Fi stations are read but not recorded")
 	}
 	c := attendance.NewWifiCollector(log, sources, index, rec)
+	c.SetDisconnectAfter(options.Flags.AttendanceDisconnectAfter)
 	go c.Run(ctx, options.Flags.AttendancePoll)
 	log.Info("Attendance Wi-Fi collector started", "access_points", names, "poll", options.Flags.AttendancePoll)
 }

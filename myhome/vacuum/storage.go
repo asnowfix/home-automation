@@ -77,6 +77,10 @@ func NewStorage(log logr.Logger, db *sqlx.DB) (*Storage, error) {
 		s.log.Error(err, "Failed to create vacuum tables")
 		return nil, err
 	}
+	if _, err := db.Exec(agendaSchema); err != nil {
+		s.log.Error(err, "Failed to create vacuum agenda tables")
+		return nil, err
+	}
 	if err := s.dropPasswordColumn(); err != nil {
 		s.log.Error(err, "Failed to migrate vacuum_robots")
 		return nil, err

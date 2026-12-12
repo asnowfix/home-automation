@@ -223,6 +223,20 @@ from the access points (the indoor ones first).
      activity before it falls to `unknown`;
    - the first state of a door sensor or input seen after a start is a baseline, not a change;
    - any switch change on a configured activity device is a gate command, whatever its `source`.
+
+   Restart survival (owner, 2026-12-12) ✅ DONE in the same file: `(*Machine).Snapshot()` /
+   `RestoreMachine(cfg, snap, now, maxAge)` and `(*ActivityFilter).Snapshot(now)` /
+   `RestoreActivityFilter(devices, snap, now, maxAge)`, with JSON types `MachineSnapshot` and
+   `FilterSnapshot`. A snapshot older than `maxAge`, or taken after `now`, is refused, and the
+   machine starts fresh (`unknown`, cause `start`). A restored machine resumes with its original
+   `since`, cause and hold progress. The time between the snapshot and the restart adds nothing to
+   the holds. Until its first sample, a restored state is kept for at most `maxAge` after the
+   snapshot was taken; past that, or on an unhealthy first sample, it falls to `unknown`. Stations
+   or activity still give `present` at once. Restored door and input baselines make the first
+   change after a restart count. Part B (phase 5) saves both snapshots as one overwritten row in
+   `myhome.db` on every state change, at SIGTERM and every `attendance.save_period`. It restores
+   them at start when they are younger than `attendance.restore_max_age` (default 5m), and records
+   `attendance.changed` with cause `restored` (`CauseRestored`, plus the snapshot's age) or `start`.
 5. Service: topic, RPC, events, configuration, off by default, fed by the collector and the
    activity listeners. Done when `make test` passes and the daemon starts with and without access
    points configured.

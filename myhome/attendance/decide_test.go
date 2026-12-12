@@ -1,6 +1,7 @@
 package attendance
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 )
@@ -319,5 +320,234 @@ func TestActivityFilter_Classify(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// jsonRoundTrip passes v through JSON, as the service's myhome.db row does.
+func jsonRoundTrip[T any](t *testing.T, v T) T {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out T
+	if err := json.Unmarshal(b, &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// absentMachine returns a machine that went absent at t0+15 min, last fed at
+// t0+20 min.
+func absentMachine(t *testing.T) *Machine {
+	t.Helper()
+	m := NewMachine(DefaultConfig(), t0)
+	for at := time.Duration(0); at <= 20*minute; at += minute {
+		m.Sample(t0.Add(at), Sample{Sources: allUp})
+	}
+	if st := m.Status(); st.State != Absent || !st.Since.Equal(t0.Add(15*minute)) {
+		t.Fatalf("setup: %+v", st)
+	}
+	return m
+}
+
+const maxAge = 5 * minute
+
+func TestRestoreMachine_Age(t *testing.T) {
+	snapAt := t0.Add(20 * minute)
+	tests := []struct {
+		name   string
+		now    time.Time
+		wantOK bool
+	}{
+		{"same instant resumes", snapAt, true},
+		{"fresh resumes", snapAt.Add(30 * time.Second), true},
+		{"exactly max age resumes", snapAt.Add(maxAge), true},
+		{"stale is refused", snapAt.Add(maxAge + time.Second), false},
+		{"future is refused", snapAt.Add(-time.Second), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			snap := jsonRoundTrip(t, absentMachine(t).Snapshot())
+			if !snap.At.Equal(snapAt) {
+				t.Fatalf("snapshot At %v, want %v", snap.At, snapAt)
+			}
+			m, ok := RestoreMachine(DefaultConfig(), snap, tt.now, maxAge)
+			if ok != tt.wantOK {
+				t.Fatalf("ok %v, want %v", ok, tt.wantOK)
+			}
+			st := m.Status()
+			if ok {
+				if st.State != Absent || st.Cause != CauseQuiet || !st.Since.Equal(t0.Add(15*minute)) {
+					t.Fatalf("resumed status %+v, want absent/quiet since t0+15m", st)
+				}
+			} else if st.State != Unknown || st.Cause != CauseStart || !st.Since.Equal(tt.now) {
+				t.Fatalf("refused status %+v, want unknown/start since now", st)
+			}
+		})
+	}
+}
+
+func TestRestoreMachine_InvalidState(t *testing.T) {
+	snap := absentMachine(t).Snapshot()
+	snap.State = "away"
+	if _, ok := RestoreMachine(DefaultConfig(), snap, snap.At, maxAge); ok {
+		t.Fatal("restored an invalid state")
+	}
+}
+
+func TestRestoreMachine_Rules(t *testing.T) {
+	snapAt := t0.Add(20 * minute)
+	restoreAt := snapAt.Add(time.Minute)
+	type input struct {
+		at       time.Duration // after restoreAt
+		kind     string
+		private  int
+		sources  map[string]bool
+		activity Cause
+		want     State
+	}
+	tests := []struct {
+		name  string
+		steps []input
+	}{
+		{"restored absent: a station gives present", []input{
+			{at: 30 * time.Second, kind: "sample", private: 1, sources: allUp, want: Present}}},
+		{"restored absent: activity gives present before any sample", []input{
+			{at: 5 * time.Second, kind: "activity", activity: CauseGate, want: Present}}},
+		{"restored absent: a healthy empty sample keeps absent", []input{
+			{at: 10 * time.Second, kind: "tick", want: Absent},
+			{at: 50 * time.Second, kind: "sample", sources: allUp, want: Absent},
+			{at: 30 * minute, kind: "tick", want: Absent}}},
+		{"restored absent: an unhealthy first sample gives unknown", []input{
+			{at: 50 * time.Second, kind: "sample", sources: oneOut, want: Unknown}}},
+		{"restored absent: no sample within max age gives unknown", []input{
+			{at: 10 * time.Second, kind: "tick", want: Absent},
+			{at: 4 * minute, kind: "tick", want: Absent}, // snapshot age 5 min: still trusted
+			{at: 4*minute + 10*time.Second, kind: "tick", want: Unknown}}},
+		{"restored absent: no source configured gives unknown", []input{
+			{at: 50 * time.Second, kind: "sample", sources: none, want: Unknown}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			snap := jsonRoundTrip(t, absentMachine(t).Snapshot())
+			m, ok := RestoreMachine(DefaultConfig(), snap, restoreAt, maxAge)
+			if !ok {
+				t.Fatal("not restored")
+			}
+			for i, s := range tt.steps {
+				now := restoreAt.Add(s.at)
+				switch s.kind {
+				case "sample":
+					m.Sample(now, Sample{Private: s.private, Sources: s.sources})
+				case "activity":
+					m.Activity(now, s.activity)
+				case "tick":
+					m.Tick(now)
+				}
+				if got := m.Status().State; got != s.want {
+					t.Fatalf("step %d (%s at restore+%v): %v, want %v", i, s.kind, s.at, got, s.want)
+				}
+			}
+		})
+	}
+}
+
+func TestRestoreMachine_HoldProgressAndGap(t *testing.T) {
+	// Present, then 8 min of healthy empty samples: 2 min short of the
+	// station hold, quiet past its hold. Snapshot, restart 3 min later.
+	m := NewMachine(DefaultConfig(), t0)
+	m.Sample(t0, Sample{Private: 1, Sources: allUp})
+	for at := 10 * minute; at <= 18*minute; at += minute {
+		m.Sample(t0.Add(at), Sample{Sources: allUp})
+	}
+	snap := jsonRoundTrip(t, m.Snapshot())
+	if snap.ZeroFor != 8*minute || snap.QuietFor != 18*minute || snap.State != Present {
+		t.Fatalf("snapshot %+v", snap)
+	}
+	restoreAt := t0.Add(21 * minute)
+	r, ok := RestoreMachine(DefaultConfig(), snap, restoreAt, maxAge)
+	if !ok {
+		t.Fatal("not restored")
+	}
+	// The 3-min gap adds nothing: absent comes 2 healthy minutes after the
+	// first sample, not at once.
+	steps := []struct {
+		at   time.Duration
+		want State
+	}{{0, Present}, {minute, Present}, {2 * minute, Absent}}
+	for _, s := range steps {
+		r.Sample(restoreAt.Add(s.at), Sample{Sources: allUp})
+		if got := r.Status().State; got != s.want {
+			t.Fatalf("restore+%v: %v, want %v", s.at, got, s.want)
+		}
+	}
+	if !r.Status().Since.Equal(restoreAt.Add(2 * minute)) {
+		t.Fatalf("since %v", r.Status().Since)
+	}
+}
+
+func TestRestoreMachine_ResnapshotKeepsAge(t *testing.T) {
+	snap := absentMachine(t).Snapshot()
+	r, _ := RestoreMachine(DefaultConfig(), snap, snap.At.Add(minute), maxAge)
+	r.Tick(snap.At.Add(2 * minute))
+	if again := r.Snapshot(); !again.At.Equal(snap.At) {
+		t.Fatalf("snapshot before any sample renewed At: %v, want %v", again.At, snap.At)
+	}
+	r.Sample(snap.At.Add(3*minute), Sample{Sources: allUp})
+	if again := r.Snapshot(); !again.At.Equal(snap.At.Add(3 * minute)) {
+		t.Fatalf("snapshot after a sample: At %v", again.At)
+	}
+}
+
+func TestRestoreActivityFilter(t *testing.T) {
+	const door = "shellyblu-door"
+	closed := Observation{DeviceID: door, Component: "window:0", Event: "window.closed"}
+	opened := Observation{DeviceID: door, Component: "window:0", Event: "window.opened"}
+	inFalse := Observation{DeviceID: "shellyplus1-x", Component: "input:0", State: "false"}
+	inTrue := Observation{DeviceID: "shellyplus1-x", Component: "input:0", State: "true"}
+
+	f := NewActivityFilter([]string{door})
+	f.Classify(closed)
+	f.Classify(inFalse)
+	snapAt := t0
+	snap := jsonRoundTrip(t, f.Snapshot(snapAt))
+
+	tests := []struct {
+		name   string
+		now    time.Time
+		wantOK bool
+		seq    []Observation
+		want   []bool
+	}{
+		{"fresh: the next door change counts", snapAt.Add(time.Minute), true,
+			[]Observation{opened}, []bool{true}},
+		{"fresh: a re-report of the restored state does not", snapAt.Add(time.Minute), true,
+			[]Observation{closed, opened}, []bool{false, true}},
+		{"fresh: the next input change counts", snapAt.Add(time.Minute), true,
+			[]Observation{inTrue}, []bool{true}},
+		{"stale: back to baselines", snapAt.Add(maxAge + time.Second), false,
+			[]Observation{opened, inTrue}, []bool{false, false}},
+		{"future: back to baselines", snapAt.Add(-time.Second), false,
+			[]Observation{opened}, []bool{false}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r, ok := RestoreActivityFilter([]string{door}, snap, tt.now, maxAge)
+			if ok != tt.wantOK {
+				t.Fatalf("ok %v, want %v", ok, tt.wantOK)
+			}
+			for i, o := range tt.seq {
+				if _, got := r.Classify(o); got != tt.want[i] {
+					t.Fatalf("obs %d %+v: %v, want %v", i, o, got, tt.want[i])
+				}
+			}
+		})
+	}
+	// The snapshot is a copy: classifying after it does not change it.
+	raw := f.Snapshot(snapAt)
+	f.Classify(opened)
+	if f.Snapshot(snapAt).Last[door+"/window:0"] != "window.opened" || raw.Last[door+"/window:0"] != "window.closed" {
+		t.Fatal("snapshot aliases the filter's state")
 	}
 }

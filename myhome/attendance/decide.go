@@ -21,6 +21,26 @@
 // Neither Machine nor ActivityFilter is safe for concurrent use: the service
 // feeds both from one goroutine.
 //
+// Surviving a daemon restart: both have a JSON-serializable snapshot
+// (MachineSnapshot, FilterSnapshot: exported fields with json tags; durations
+// are integer nanoseconds, times RFC 3339). The service saves them as one
+// overwritten row on every state change, at SIGTERM and every save period, and
+// at start restores them if they are younger than its restore max age:
+//
+//	snap, fsnap := m.Snapshot(), f.Snapshot(now)              // save both
+//
+//	m, ok := RestoreMachine(cfg, snap, now, maxAge)           // ok=false: fresh, unknown/start
+//	f, ok := RestoreActivityFilter(devices, fsnap, now, maxAge) // ok=false: fresh, no baselines
+//
+// A snapshot older than maxAge, or taken after now, is refused. A restored
+// machine resumes exactly (same state, since and cause, same hold progress);
+// the time between the snapshot and now counts as unhealthy, so it adds
+// nothing to the holds. Until its first sample, a restored machine keeps its
+// state for at most maxAge after the snapshot was taken; past that, or on a
+// first sample that is unhealthy, it falls to unknown as a fresh one would.
+// Stations or activity give present at once, as always. CauseRestored is for
+// the service's attendance.changed event; the machine never sets it.
+//
 // The rules (docs/916-attendance-plan.md, "State machine" and "Health"):
 //
 //   - A non-zero private-station count, or any human activity, gives present at
@@ -62,6 +82,7 @@ const (
 	CauseInput      Cause = "input"       // a Gen2 input changed
 	CauseQuiet      Cause = "quiet"       // the absence holds expired
 	CauseSourceDown Cause = "source_down" // a station source stopped answering
+	CauseRestored   Cause = "restored"    // the state was restored from a snapshot (service only)
 )
 
 // Config holds the hold times.
@@ -135,7 +156,70 @@ type Machine struct {
 	quietFor time.Duration // healthy time without activity
 
 	activityAt time.Time // last activity, zero if none since start
+
+	// trustUntil is set by RestoreMachine: until the first sample, and no
+	// later than this, the restored state is kept. Zero otherwise.
+	trustUntil time.Time
+	restoredAt time.Time // At of the restored snapshot, while trustUntil is set
 }
+
+// MachineSnapshot is everything a Machine needs to resume.
+type MachineSnapshot struct {
+	At         time.Time     `json:"at"`          // time of the last input the machine saw
+	State      State         `json:"state"`       // current state
+	Since      time.Time     `json:"since"`       // since when
+	Cause      Cause         `json:"cause"`       // why
+	ZeroFor    time.Duration `json:"zero_for"`    // healthy time with 0 stations, ns
+	QuietFor   time.Duration `json:"quiet_for"`   // healthy time without activity, ns
+	ActivityAt time.Time     `json:"activity_at"` // last activity; zero time if none
+}
+
+// Snapshot returns the machine's state for RestoreMachine. Its At is the time
+// of the last input (the machine reads no clock).
+//
+// A restored machine that has not had a sample yet keeps the restored
+// snapshot's At, so restarting again before any sample cannot renew its age.
+func (m *Machine) Snapshot() MachineSnapshot {
+	at := m.last
+	if !m.trustUntil.IsZero() {
+		at = m.restoredAt
+	}
+	return MachineSnapshot{
+		At:         at,
+		State:      m.status.State,
+		Since:      m.status.Since,
+		Cause:      m.status.Cause,
+		ZeroFor:    m.zeroFor,
+		QuietFor:   m.quietFor,
+		ActivityAt: m.activityAt,
+	}
+}
+
+// RestoreMachine resumes a machine from snap at now. It returns a fresh
+// NewMachine(cfg, now) and false when snap is older than maxAge, was taken
+// after now, or holds an invalid state.
+func RestoreMachine(cfg Config, snap MachineSnapshot, now time.Time, maxAge time.Duration) (*Machine, bool) {
+	if !fresh(snap.At, now, maxAge) || !validState(snap.State) || snap.ZeroFor < 0 || snap.QuietFor < 0 {
+		return NewMachine(cfg, now), false
+	}
+	return &Machine{
+		cfg:        cfg,
+		status:     Status{State: snap.State, Since: snap.Since, Cause: snap.Cause},
+		last:       now, // the gap snap.At..now is unhealthy: it adds nothing
+		zeroFor:    snap.ZeroFor,
+		quietFor:   snap.QuietFor,
+		activityAt: snap.ActivityAt,
+		trustUntil: snap.At.Add(maxAge),
+		restoredAt: snap.At,
+	}, true
+}
+
+// fresh reports whether a snapshot taken at at may be restored at now.
+func fresh(at, now time.Time, maxAge time.Duration) bool {
+	return !now.Before(at) && now.Sub(at) <= maxAge
+}
+
+func validState(s State) bool { return s == Present || s == Absent || s == Unknown }
 
 // NewMachine returns a machine started at now, in unknown with cause start.
 // No sample has been seen yet, so it is unhealthy until the first one.
@@ -153,6 +237,7 @@ func (m *Machine) Status() Status { return m.status }
 // Sample feeds one station poll.
 func (m *Machine) Sample(now time.Time, s Sample) (Change, bool) {
 	m.advance(now)
+	m.trustUntil = time.Time{} // a fresh sample replaces a restored state's trust
 	healthy := s.Healthy()
 	if !healthy {
 		// Stations unseen during an outage are not "0 stations": the station
@@ -178,6 +263,12 @@ func (m *Machine) Activity(now time.Time, cause Cause) (Change, bool) {
 // Tick lets time pass with no new input, so the holds can expire.
 func (m *Machine) Tick(now time.Time) (Change, bool) {
 	m.advance(now)
+	if !m.trustUntil.IsZero() {
+		if !now.After(m.trustUntil) {
+			return Change{}, false // restored, waiting for the first sample
+		}
+		m.trustUntil = time.Time{}
+	}
 	return m.evaluate(now, "")
 }
 
@@ -314,6 +405,37 @@ func (f *ActivityFilter) Classify(o Observation) (Cause, bool) {
 		return "", false
 	}
 	return "", false
+}
+
+// FilterSnapshot is the last state of each door and input an ActivityFilter
+// has seen, so the first change after a restart counts.
+type FilterSnapshot struct {
+	At   time.Time         `json:"at"`   // when it was taken
+	Last map[string]string `json:"last"` // "<device id>/<component>" -> last state
+}
+
+// Snapshot returns the filter's baselines, stamped at now (the filter reads no
+// clock and Classify takes no time, so the caller gives it).
+func (f *ActivityFilter) Snapshot(now time.Time) FilterSnapshot {
+	last := make(map[string]string, len(f.last))
+	for k, v := range f.last {
+		last[k] = v
+	}
+	return FilterSnapshot{At: now, Last: last}
+}
+
+// RestoreActivityFilter returns a filter for devices with the baselines of
+// snap. It returns a fresh NewActivityFilter(devices) and false when snap is
+// older than maxAge or was taken after now.
+func RestoreActivityFilter(devices []string, snap FilterSnapshot, now time.Time, maxAge time.Duration) (*ActivityFilter, bool) {
+	f := NewActivityFilter(devices)
+	if !fresh(snap.At, now, maxAge) {
+		return f, false
+	}
+	for k, v := range snap.Last {
+		f.last[k] = v
+	}
+	return f, true
 }
 
 // changed records state for key and reports whether it differs from a

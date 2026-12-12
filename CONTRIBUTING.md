@@ -508,6 +508,21 @@ sudo apt-get install libsqlite3-dev
 sudo apt install sqlite3
 ```
 
+MyHome relies on mDNS in both directions: the host announces its own `<hostname>.local` name
+(`avahi-daemon`), and resolves the `.local` names of other devices, such as the Shelly ones
+(`libnss-mdns`, which adds `mdns4_minimal [NOTFOUND=return]` to the `hosts` line of
+`/etc/nsswitch.conf` when it is installed). The `myhome` `.deb` declares both as dependencies. On a
+development machine, install them yourself and check that names resolve:
+
+```bash
+sudo apt install avahi-daemon libnss-mdns
+getent hosts "$(hostname).local"
+```
+
+A host that was cloned from another one can announce the old name or a suffixed one
+(`<hostname>-2.local`) until `avahi-daemon` is restarted. Check the name it announces with
+`systemctl status avahi-daemon`.
+
 Some useful SQLite 3 commands:
 
 ```bash

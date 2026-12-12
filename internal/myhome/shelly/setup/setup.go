@@ -133,22 +133,28 @@ func SetupDeviceWithWifi(ctx context.Context, log logr.Logger, sd *shellyapi.Dev
 	return SetupDevice(ctx, log, sd, targetName, cfg)
 }
 
-// selectChannel returns the best available channel for communicating with the device.
-// Prefers MQTT if available (more reliable for devices discovered via MQTT), falls back to HTTP.
-func selectChannel(sd *shellyapi.Device) (types.Channel, error) {
-	httpReady := sd.IsHttpReady()
-	mqttReady := sd.IsMqttReady()
-
-	// Prefer MQTT - it's more reliable for devices that may have intermittent HTTP connectivity
-	if mqttReady {
-		return types.ChannelMqtt, nil
-	}
+// pickChannel is the pure channel policy: HTTP first, then MQTT.
+func pickChannel(httpReady, mqttReady bool) (types.Channel, bool) {
 	if httpReady {
-		return types.ChannelHttp, nil
+		return types.ChannelHttp, true
 	}
-	// Neither channel is ready
+	if mqttReady {
+		return types.ChannelMqtt, true
+	}
+	return types.ChannelDefault, false
+}
+
+// selectChannel returns the best available channel for communicating with the device.
+// Prefers HTTP when the device has an address: mqtt.IsReady() only says that OUR broker client is
+// connected, not that the device is on the broker, so a brand-new device (MQTT not yet configured,
+// which is what setup is for) would time out on every MQTT RPC. Falls back to MQTT for devices known
+// only by their id (e.g. discovered through the broker).
+func selectChannel(sd *shellyapi.Device) (types.Channel, error) {
+	if via, ok := pickChannel(sd.IsHttpReady(), sd.IsMqttReady()); ok {
+		return via, nil
+	}
 	return types.ChannelDefault, fmt.Errorf("device %s (%s) has no available communication channel (HTTP ready: %v, MQTT ready: %v, IP: %v)",
-		sd.Name(), sd.Id(), httpReady, mqttReady, sd.Ip())
+		sd.Name(), sd.Id(), sd.IsHttpReady(), sd.IsMqttReady(), sd.Ip())
 }
 
 // SetupDevice performs the full setup of a Shelly device:

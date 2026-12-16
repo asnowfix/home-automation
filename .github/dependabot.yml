@@ -1,9 +1,18 @@
 version: 2
 updates:
-  # go.work workspace root — Dependabot discovers all 59 sub-module go.mod
-  # files listed in go.work from this single entry.
+  # One entry for the 8 Go modules of go.work: the root module and the libraries
+  # that must not depend on it. Dependabot does not read go.work, so each
+  # module's directory is listed here (keep in sync with go.work).
   - package-ecosystem: "gomod"
-    directory: "/"
+    directories:
+      - "/"
+      - "/pkg/shelly"
+      - "/pkg/devices"
+      - "/pkg/sfr"
+      - "/pkg/beem"
+      - "/pkg/roomba"
+      - "/pkg/tapo"
+      - "/pkg/ubus"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 10

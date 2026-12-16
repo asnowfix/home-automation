@@ -897,7 +897,7 @@ mac, err := blu.ResolveMac(ctx, identifier)
 
 ### Developer Tools
 
-One-off Go programs in `tools/`. Each is its own workspace module — always add new ones with `go work use ./tools/<name>`. Run from the repo root.
+One-off Go programs in `tools/`. They are part of the root module (no `go.mod` of their own). Run from the repo root.
 
 | Tool | Purpose |
 |---|---|
@@ -1042,7 +1042,7 @@ One paragraph.
 ### Go Test Suite
 
 `make test` is the canonical way to run the full test suite.  It runs
-`go test ./...` on the root module and then on every sub-module listed in
+`go test ./...` on the root module and then on every library module listed in
 `go.work`, so no module is silently skipped.
 
 **Rule: any new test command must be wired up in both places:**

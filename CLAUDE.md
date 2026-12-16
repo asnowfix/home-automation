@@ -15,7 +15,7 @@ The NAS `gruissan.local` (`192.168.1.2`) runs the `myhome` daemon, the MQTT brok
 ```bash
 make build          # build everything (runs go generate first — required before bare `go build`)
 make generate       # fetch/embed static JS/CSS assets (alpine.min.js, htmx.min.js, bulma.min.css); must run before `go build` in a fresh worktree
-make test           # canonical: tests root module + all go.work sub-modules
+make test           # canonical: tests the root module + every library module in go.work
 make run            # build and run daemon locally (myhome/Makefile just does `go run .` with no args — prints help, does NOT start the daemon)
 make tidy           # tidy all workspace modules
 
@@ -57,7 +57,7 @@ To query live devices, use the built-in MCP server (`shelly_list`, `shelly_call`
 
 `python3 -I scripts/myhome-ctl.py [ctl-args...]` (default `mcp`) runs the missing `go generate` steps of a fresh worktree, then `go run ./myhome ctl --instance myhome`, toward the MAIN instance; it is what `.mcp.json` calls (replaces `myhome-local.sh`, kept until verified). `python3 -I scripts/myhome-local-daemon.py` starts a LOCAL read-only daemon (instance `local`, home broker, #700 safe flags, scrubbed environment) in `~/.local/state/myhome/local-side-instance` (platform equivalents): it alone resets that directory's `myhome.db`, runs `db export` from the main daemon, then `db import` into the local one. Tests: `python3 -I -m unittest discover -s scripts -p 'test_*.py'`.
 
-`make test` is canonical — never bare `go test ./...` (it skips workspace sub-modules). New CI test commands must also invoke `make test`, not go directly to `go test`.
+`make test` is canonical — never bare `go test ./...` (it skips the library modules in go.work). New CI test commands must also invoke `make test`, not go directly to `go test`.
 
 ### Test timeout — derived from measurement, never guessed
 
@@ -132,15 +132,11 @@ This is also the strongest argument that raising the timeout is a stopgap. The r
 the package or sharing emulator state (#552) — is what brings the suite back under the ceilings
 rather than negotiating with one of them.
 
-**`go generate` sub-module gap**: `go generate ./...` from the workspace root does NOT recurse into Go workspace sub-modules. Adding a new `//go:generate` directive to any package under `myhome/ctl/` requires registering it explicitly in **all four** of these places, or CI will fail with "undefined: DefaultXxx" compile errors:
-1. Root `Makefile` — `generate` target (already has explicit lines for `pool` and `garden`)
-2. `.goreleaser.yml` — `before.hooks` list
-3. `.github/workflows/package-release.yml` — Windows MSI "Run go generate" step
-4. Any other workflow that builds the binary directly (check for bare `go build` calls)
+**`go generate`**: everything but the libraries below is one Go module, so a single `go generate ./...` from the repo root reaches every `//go:generate` directive in it, including `myhome/ctl/pool`, `myhome/ctl/garden` and `internal/shelly/scripts/jstarget`. Nothing needs registering per package any more. `make generate`, `.goreleaser.yml` and the Windows MSI step of `package-release.yml` each run exactly that command. A `//go:generate` directive in a **library** module (see "Go Workspace") would not be reached from the root: avoid adding one, or add an explicit line to those three places.
 
 Workflows that validate the binary must run `make build` from the **repo root** (not `cd myhome && make build`) — the sub-Makefile has no `generate` target, so embedded assets and generated constants will be missing. The binary then lives at `./myhome/myhome`, not `./myhome`.
 
-Gitignored generated files (`garden_defaults_generated.go`, `pool_defaults_generated.go`) are invisible to CI. Every build path must explicitly generate them; a missing call produces a silent build failure, not a lint warning.
+Gitignored generated files (`garden_defaults_generated.go`, `pool_defaults_generated.go`, ...) are invisible to CI. Every build path must run `go generate ./...` (or `make generate`) first; a missing call produces a build failure, not a lint warning.
 
 When asked to run `myhome <args>`, use `go run ./myhome <args>` — do not rely on a pre-built binary.
 
@@ -148,7 +144,12 @@ When asked to run `myhome <args>`, use `go run ./myhome <args>` — do not rely 
 
 ### Go Workspace
 
-~45 sub-modules in `go.work`, all tested by `make test`. When adding a new sub-module: `go work use <dir>`.
+`go.work` lists 8 modules, all tested by `make test`: the **root** module (the app: `myhome/`, `internal/`, `hlog`, `pkg/version`, `tools/`) and the libraries that must not depend on it, each usable on its own: `pkg/shelly`, `pkg/devices`, `pkg/sfr`, `pkg/beem`, `pkg/roomba`, `pkg/tapo`, `pkg/ubus`.
+
+- **Do not add a `go.mod`** for app code or a new tool: a new package under the root module needs nothing. A new `pkg/<name>` library gets its own module only if it must not import the app: add it to `go.work`, to the `replace` directives of every module that imports it, and to `.github/dependabot.yml`.
+- **A library module never imports the root module** (not `hlog`, `internal/...`, `myhome/...`, `pkg/version`): take a `logr.Logger`, an `fs.FS` or a small interface from the caller instead. `make check-boundaries` (also run by `make test` and CI) fails otherwise.
+- Libraries reach each other through `replace` directives in their `go.mod` (`=> ../devices`), so `GOWORK=off go build ./...` and `go mod tidy` work in every module. `make tidy` upgrades all of them.
+- Plan and rationale: `docs/359-module-collapse-plan.md`.
 
 ### Binary
 

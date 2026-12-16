@@ -1,9 +1,9 @@
 module github.com/asnowfix/home-automation/pkg/tapo
 
-go 1.25.0
+go 1.26.0
 
 require (
-	github.com/go-logr/logr v1.4.3
+	github.com/go-logr/logr v1.4.4
 	github.com/j-iot/tapo-go v0.0.0-20210626000425-49dce7306511
 )
 

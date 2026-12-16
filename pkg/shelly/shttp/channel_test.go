@@ -3,6 +3,7 @@ package http
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -108,5 +109,42 @@ func TestCallE_NoResolverClearsHostOnFailure(t *testing.T) {
 	}
 	if device.Host() != "" {
 		t.Errorf("expected host to be cleared, got %q", device.Host())
+	}
+}
+
+// TestCallE_StatusErrorKeepsHost verifies that a device answering with an HTTP error status (here a
+// 500, as Matter.SetConfig does on some firmware) is reachable: the host must be kept and no
+// re-resolution attempted, or later calls lose HTTP and fall through to MQTT (#963).
+func TestCallE_StatusErrorKeepsHost(t *testing.T) {
+	t.Cleanup(func() { types.SetHostResolver(nil) })
+
+	resolveCalls := 0
+	types.SetHostResolver(fakeResolverFunc(func(ctx context.Context, mac net.HardwareAddr, name string) (net.IP, error) {
+		resolveCalls++
+		return net.ParseIP("127.0.0.1"), nil
+	}))
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	device := types.NewFakeDevice()
+	device.IdValue = "shellyplugmg3-aabbccddeeff"
+	device.HostValue = srv.Listener.Addr().String()
+
+	verb := types.MethodHandler{Method: "Matter.SetConfig", HttpMethod: http.MethodPost}
+	out := map[string]any{}
+
+	_, err := httpChannel.callE(withLogger(context.Background()), device, verb, &out, nil)
+	var se *StatusError
+	if !errors.As(err, &se) || se.Code != http.StatusInternalServerError {
+		t.Fatalf("want *StatusError 500, got %v", err)
+	}
+	if device.Host() != srv.Listener.Addr().String() {
+		t.Errorf("host must be kept on a status error, got %q", device.Host())
+	}
+	if resolveCalls != 0 {
+		t.Errorf("resolver called %d times, want 0", resolveCalls)
 	}
 }

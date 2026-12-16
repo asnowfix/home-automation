@@ -3,7 +3,7 @@
 This plan covers the core service (#941 steps 0 to 5). The consumers (vacuum start and dock, notice
 service, heaters, presence calendar and day types) are planned in the epic #941.
 
-> Last updated: 2026-12-11. Phase 1 done; phase 2 code done, NAS pending.
+> Last updated: 2026-12-11. Phase 1 done; phase 2 code done, NAS pending; phase 4 done.
 
 ## Goal
 
@@ -172,16 +172,17 @@ Wi-Fi interface per AP.
 The indoor access points refuse the station list to an anonymous ubus session, so the client
 always calls `session.login`. Their login is optional configuration: `MYHOME_ATTENDANCE_AP_USERNAME`
 and `MYHOME_ATTENDANCE_AP_PASSWORD` in `/var/lib/myhome/.env`, needed only once a device password is
-set on them (none is set today, so the default login is used). The outdoor access point has its own web login, which is required:
-`MYHOME_ATTENDANCE_OUTDOOR_AP_USERNAME` and `MYHOME_ATTENDANCE_OUTDOOR_AP_PASSWORD`. The device lists
-live in the NAS configuration, never in the repository.
+set on them (none is set today, so the default login is used). The outdoor access point is read over
+SNMP v2c (#943): `attendance.snmp_access_points`, the vendor OIDs `attendance.snmp_clients_oid` and
+`attendance.snmp_count_oid`, and the read community `MYHOME_SNMP_GET_COMMUNITY` in `.env`. The device
+lists and OIDs live in the NAS configuration, never in the repository.
 
 ## Known gaps and risks
 
-- **The outdoor access point** (owner, 2026-12-10: in scope) uses a different local API, a web
-  login followed by JSON status pages, not ubus. It gets a second `StationSource` implementation,
-  designed once one authenticated read has shown its client-list format. Until then, a phone that
-  is associated to it, wherever its owner is, is not counted.
+- **The outdoor access point** (owner, 2026-12-10: in scope) does not speak ubus. It is read over
+  SNMP v2c by a second `StationSource`, `SNMPSource` (#943): one row per client, value the client's
+  MAC, no signal strength (signal 0 = unknown, which loses to any measured signal in the merge).
+  Until it is configured on the NAS, a phone associated to it is not counted.
 - **Departures on foot** do not use the gate. `absent` then relies on the station count alone, which
   measured cleanly.
 - **Visitors' phones count as presence.** That is correct for "is anybody home".
@@ -209,10 +210,34 @@ from the access points (the indoor ones first).
    configured with the indoor access points, events checked in `events.db`. Code ✅ DONE, NAS pending.
 3. Other collection gaps for attendance: check that Gen2 `input:` changes, BLU door state changes and
    BLU buttons are all in `events.db` (switch `source` is since `5045ab57`); outdoor access point
-   source (web login, needs its credentials).
+   source (SNMP, #943).
 4. `decide.go` and its table tests: no `absent` before the hold after start; no `absent` while
    unhealthy; a gap shorter than the hold gives no `absent`; each activity source ends `absent`; a
    re-reported door state does not count; `unknown` never becomes `absent` directly.
+   ✅ DONE: `myhome/attendance/decide.go` (`Machine`: `NewMachine`, `Sample`, `Activity`, `Tick`,
+   `Status`; `ActivityFilter.Classify` for the activity sources), tests in `decide_test.go`. Choices
+   made where the rules above leave room, each covered by a test:
+   - losing health resets the station hold (stations not seen are not "0 stations") and pauses the
+     quiet hold, so after any outage `absent` needs a fresh `stations_absent_after` of healthy samples;
+   - positive evidence wins over health: a non-zero count from the sources still up, or activity,
+     gives `present` while a source is down; `present` then holds for `quiet_after` after the last
+     activity before it falls to `unknown`;
+   - the first state of a door sensor or input seen after a start is a baseline, not a change;
+   - any switch change on a configured activity device is a gate command, whatever its `source`.
+
+   Restart survival (owner, 2026-12-12) ✅ DONE in the same file: `(*Machine).Snapshot()` /
+   `RestoreMachine(cfg, snap, now, maxAge)` and `(*ActivityFilter).Snapshot(now)` /
+   `RestoreActivityFilter(devices, snap, now, maxAge)`, with JSON types `MachineSnapshot` and
+   `FilterSnapshot`. A snapshot older than `maxAge`, or taken after `now`, is refused, and the
+   machine starts fresh (`unknown`, cause `start`). A restored machine resumes with its original
+   `since`, cause and hold progress. The time between the snapshot and the restart adds nothing to
+   the holds. Until its first sample, a restored state is kept for at most `maxAge` after the
+   snapshot was taken; past that, or on an unhealthy first sample, it falls to `unknown`. Stations
+   or activity still give `present` at once. Restored door and input baselines make the first
+   change after a restart count. Part B (phase 5) saves both snapshots as one overwritten row in
+   `myhome.db` on every state change, at SIGTERM and every `attendance.save_period`. It restores
+   them at start when they are younger than `attendance.restore_max_age` (default 5m), and records
+   `attendance.changed` with cause `restored` (`CauseRestored`, plus the snapshot's age) or `start`.
 5. Service: topic, RPC, events, configuration, off by default, fed by the collector and the
    activity listeners. Done when `make test` passes and the daemon starts with and without access
    points configured.

@@ -7,4 +7,6 @@ require (
 	github.com/go-logr/logr v1.4.3
 )
 
+require github.com/gosnmp/gosnmp v1.47.0
+
 replace github.com/asnowfix/home-automation/pkg/ubus => ../../pkg/ubus

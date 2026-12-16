@@ -56,7 +56,7 @@ const (
 // Station is one associated Wi-Fi station.
 type Station struct {
 	MAC    net.HardwareAddr
-	Signal int // dBm
+	Signal int // dBm; 0 when the source does not report it
 }
 
 // StationSource is one access point (or anything else that lists stations).
@@ -196,7 +196,8 @@ func (c *WifiCollector) Poll(ctx context.Context, now time.Time) []Event {
 	}
 
 	// Merge: one entry per MAC over all access points, on the strongest signal
-	// (a phone roaming during the poll may be listed twice).
+	// (a phone roaming during the poll may be listed twice). Signal 0 means
+	// unknown (SNMP sources): a known signal wins over it.
 	type where struct {
 		ap string
 		st Station
@@ -211,7 +212,7 @@ func (c *WifiCollector) Poll(ctx context.Context, now time.Time) []Event {
 			allUp = false
 		}
 		for mac, st := range ap.stations {
-			if w, ok := merged[mac]; !ok || st.Signal > w.st.Signal {
+			if w, ok := merged[mac]; !ok || stronger(st.Signal, w.st.Signal) {
 				merged[mac] = where{name, st}
 			}
 		}
@@ -294,6 +295,15 @@ func (c *WifiCollector) Poll(ctx context.Context, now time.Time) []Event {
 		c.last = &counts
 	}
 	return out
+}
+
+// stronger reports whether signal a beats b, where 0 is unknown and loses
+// to any measured signal.
+func stronger(a, b int) bool {
+	if a == 0 {
+		return false
+	}
+	return b == 0 || a > b
 }
 
 func (c *WifiCollector) refreshIndex(ctx context.Context, now time.Time) {

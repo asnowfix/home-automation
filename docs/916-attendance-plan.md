@@ -172,16 +172,17 @@ Wi-Fi interface per AP.
 The indoor access points refuse the station list to an anonymous ubus session, so the client
 always calls `session.login`. Their login is optional configuration: `MYHOME_ATTENDANCE_AP_USERNAME`
 and `MYHOME_ATTENDANCE_AP_PASSWORD` in `/var/lib/myhome/.env`, needed only once a device password is
-set on them (none is set today, so the default login is used). The outdoor access point has its own web login, which is required:
-`MYHOME_ATTENDANCE_OUTDOOR_AP_USERNAME` and `MYHOME_ATTENDANCE_OUTDOOR_AP_PASSWORD`. The device lists
-live in the NAS configuration, never in the repository.
+set on them (none is set today, so the default login is used). The outdoor access point is read over
+SNMP v2c (#943): `attendance.snmp_access_points`, the vendor OIDs `attendance.snmp_clients_oid` and
+`attendance.snmp_count_oid`, and the read community `MYHOME_SNMP_GET_COMMUNITY` in `.env`. The device
+lists and OIDs live in the NAS configuration, never in the repository.
 
 ## Known gaps and risks
 
-- **The outdoor access point** (owner, 2026-12-10: in scope) uses a different local API, a web
-  login followed by JSON status pages, not ubus. It gets a second `StationSource` implementation,
-  designed once one authenticated read has shown its client-list format. Until then, a phone that
-  is associated to it, wherever its owner is, is not counted.
+- **The outdoor access point** (owner, 2026-12-10: in scope) does not speak ubus. It is read over
+  SNMP v2c by a second `StationSource`, `SNMPSource` (#943): one row per client, value the client's
+  MAC, no signal strength (signal 0 = unknown, which loses to any measured signal in the merge).
+  Until it is configured on the NAS, a phone associated to it is not counted.
 - **Departures on foot** do not use the gate. `absent` then relies on the station count alone, which
   measured cleanly.
 - **Visitors' phones count as presence.** That is correct for "is anybody home".
@@ -209,7 +210,7 @@ from the access points (the indoor ones first).
    configured with the indoor access points, events checked in `events.db`. Code ✅ DONE, NAS pending.
 3. Other collection gaps for attendance: check that Gen2 `input:` changes, BLU door state changes and
    BLU buttons are all in `events.db` (switch `source` is since `5045ab57`); outdoor access point
-   source (web login, needs its credentials).
+   source (SNMP, #943).
 4. `decide.go` and its table tests: no `absent` before the hold after start; no `absent` while
    unhealthy; a gap shorter than the hold gives no `absent`; each activity source ends `absent`; a
    re-reported door state does not count; `unknown` never becomes `absent` directly.

@@ -397,6 +397,11 @@ func readAttendanceConfig(v *viper.Viper) {
 	options.Flags.AttendancePoll = v.GetDuration("attendance.poll")
 	options.Flags.AttendanceAPUsername = v.GetString("attendance.ap_username")
 	options.Flags.AttendanceAPPassword = v.GetString("attendance.ap_password")
+	// SNMP access points (#943). The community is a secret: .env only.
+	options.Flags.AttendanceSNMPAccessPoints = v.GetStringSlice("attendance.snmp_access_points")
+	options.Flags.AttendanceSNMPClientsOID = v.GetString("attendance.snmp_clients_oid")
+	options.Flags.AttendanceSNMPCountOID = v.GetString("attendance.snmp_count_oid")
+	options.Flags.SNMPGetCommunity = v.GetString("snmp.get_community")
 }
 
 // readVacuumConfig loads the robot vacuum settings. Viper reads

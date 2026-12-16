@@ -177,8 +177,8 @@ func (s *Service) HandleSetWeekdayDefault(ctx context.Context, params *myhome.Te
 	if params.Weekday < 0 || params.Weekday > 6 {
 		return nil, fmt.Errorf("invalid weekday: %d (must be 0-6)", params.Weekday)
 	}
-	if params.DayType != myhome.DayTypeWorkDay && params.DayType != myhome.DayTypeDayOff {
-		return nil, fmt.Errorf("invalid day_type: %s (must be 'work-day' or 'day-off')", params.DayType)
+	if !params.DayType.Valid() {
+		return nil, fmt.Errorf("invalid day_type: %s (must be one of: %s)", params.DayType, myhome.DayTypeNames())
 	}
 
 	modified, err := s.storage.SetWeekdayDefault(params.Weekday, params.DayType)
@@ -230,8 +230,8 @@ func (s *Service) HandleSetKindSchedule(ctx context.Context, params *myhome.Temp
 	if !valid {
 		return nil, fmt.Errorf("invalid kind: %s", params.Kind)
 	}
-	if params.DayType != myhome.DayTypeWorkDay && params.DayType != myhome.DayTypeDayOff {
-		return nil, fmt.Errorf("invalid day_type: %s", params.DayType)
+	if !params.DayType.Valid() {
+		return nil, fmt.Errorf("invalid day_type: %s (must be one of: %s)", params.DayType, myhome.DayTypeNames())
 	}
 
 	ranges, err := parseTimeRanges(params.Ranges)

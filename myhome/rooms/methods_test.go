@@ -363,6 +363,36 @@ func TestHandleSetWeekdayDefault_InvalidWeekday(t *testing.T) {
 	}
 }
 
+// --- Day types accepted by the setters (#946) ---
+
+func TestHandleSetters_AcceptEveryDayType(t *testing.T) {
+	for _, dt := range myhome.DayTypes {
+		t.Run(string(dt), func(t *testing.T) {
+			svc, _ := newTestService(t)
+			if _, err := svc.HandleSetWeekdayDefault(context.Background(), &myhome.TemperatureSetWeekdayDefaultParams{Weekday: 2, DayType: dt}); err != nil {
+				t.Errorf("weekday default %s: %v", dt, err)
+			}
+			if _, err := svc.HandleSetKindSchedule(context.Background(), &myhome.TemperatureSetKindScheduleParams{
+				Kind: myhome.RoomKindOffice, DayType: dt, Ranges: []string{"08:00-18:00"},
+			}); err != nil {
+				t.Errorf("kind schedule %s: %v", dt, err)
+			}
+		})
+	}
+}
+
+func TestHandleSetters_RejectUnknownDayType(t *testing.T) {
+	svc, _ := newTestService(t)
+	if _, err := svc.HandleSetWeekdayDefault(context.Background(), &myhome.TemperatureSetWeekdayDefaultParams{Weekday: 2, DayType: "holiday"}); err == nil {
+		t.Error("weekday default accepted an unknown day type")
+	}
+	if _, err := svc.HandleSetKindSchedule(context.Background(), &myhome.TemperatureSetKindScheduleParams{
+		Kind: myhome.RoomKindOffice, DayType: "holiday", Ranges: []string{"08:00-18:00"},
+	}); err == nil {
+		t.Error("kind schedule accepted an unknown day type")
+	}
+}
+
 // --- PublishRangesUpdate ---
 
 func TestPublishRangesUpdate(t *testing.T) {

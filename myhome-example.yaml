@@ -237,6 +237,19 @@ solar:
   # Default: 5m
   # stale_after: 5m
 
+# Day plan (#946): day type of the house and of each room for today and the
+# next 7 days, retained on myhome/dayplan and served by `dayplan.get`. Runs with
+# the temperature service. Room booking calendars are the rooms' ical_url. The
+# optional house away calendar URL is a secret: set it only in .env as
+# MYHOME_DAYPLAN_AWAY_ICAL_URL, never in this file. See docs/configuration.md.
+# dayplan:
+#   # How often the calendars are fetched and the plan published (it is also
+#   # republished just after midnight). Default: 1h
+#   refresh: 1h
+#   # Timeout of one calendar fetch; a failed fetch keeps the last good dates.
+#   # Default: 30s
+#   fetch_timeout: 30s
+
 # SFR box credentials — used to authenticate when the box requires a password.
 # Leave empty to skip authentication (works for boxes with no password policy).
 sfr:

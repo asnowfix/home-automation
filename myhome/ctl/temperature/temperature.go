@@ -319,7 +319,7 @@ var weekdayCmd = &cobra.Command{
 	Long: `Manage global weekday day-type defaults (applies to all rooms).
 
 Weekdays: 0=Sunday, 1=Monday, 2=Tuesday, 3=Wednesday, 4=Thursday, 5=Friday, 6=Saturday
-Day types: work-day, day-off`,
+Day types: work-day, day-off, away, home-office`,
 }
 
 var weekdayGetCmd = &cobra.Command{
@@ -366,7 +366,7 @@ var weekdaySetCmd = &cobra.Command{
 	Long: `Set the day-type for a specific weekday (applies to all rooms).
 
 Weekdays: 0=Sunday, 1=Monday, 2=Tuesday, 3=Wednesday, 4=Thursday, 5=Friday, 6=Saturday
-Day types: work-day, day-off
+Day types: work-day, day-off, away, home-office
 
 Examples:
   myhome ctl temperature weekday set 0 day-off    # Sunday is day-off
@@ -383,8 +383,8 @@ Examples:
 		}
 
 		dayType := myhome.DayType(args[1])
-		if dayType != myhome.DayTypeWorkDay && dayType != myhome.DayTypeDayOff {
-			return fmt.Errorf("invalid day-type: %s (must be 'work-day' or 'day-off')", args[1])
+		if !dayType.Valid() {
+			return fmt.Errorf("invalid day-type: %s (must be one of: %s)", args[1], myhome.DayTypeNames())
 		}
 
 		params := &myhome.TemperatureSetWeekdayDefaultParams{
@@ -417,7 +417,7 @@ var kindScheduleCmd = &cobra.Command{
 	Long: `Manage room kind schedules that define comfort time ranges for each room kind and day type combination.
 
 Room kinds: bedroom, office, living-room, kitchen, other
-Day types: work-day, day-off`,
+Day types: work-day, day-off, away, home-office`,
 }
 
 var kindScheduleListCmd = &cobra.Command{
@@ -484,7 +484,7 @@ var kindScheduleSetCmd = &cobra.Command{
 	Long: `Set comfort time ranges for a specific room kind and day type combination.
 
 Room kinds: bedroom, office, living-room, kitchen, other
-Day types: work-day, day-off
+Day types: work-day, day-off, away, home-office
 Ranges format: HH:MM-HH:MM or HH:MM-HH:MM,HH:MM-HH:MM for multiple ranges
 
 Examples:
@@ -521,8 +521,8 @@ Examples:
 		}
 
 		// Validate day type
-		if dayType != myhome.DayTypeWorkDay && dayType != myhome.DayTypeDayOff {
-			return fmt.Errorf("invalid day-type: %s (must be 'work-day' or 'day-off')", dayType)
+		if !dayType.Valid() {
+			return fmt.Errorf("invalid day-type: %s (must be one of: %s)", dayType, myhome.DayTypeNames())
 		}
 
 		// Parse ranges
@@ -574,7 +574,7 @@ func init() {
 
 	// Kind schedule list flags
 	kindScheduleListCmd.Flags().String("kind", "", "Filter by room kind (bedroom, office, living-room, kitchen, other)")
-	kindScheduleListCmd.Flags().String("day-type", "", "Filter by day-type (work-day, day-off)")
+	kindScheduleListCmd.Flags().String("day-type", "", "Filter by day-type (work-day, day-off, away, home-office)")
 }
 
 // buildNewRoomParams validates flags and builds the TemperatureSetParams

@@ -34,6 +34,7 @@ use (
 	./myhome/ctl/temperature
 	./myhome/daemon
 	./myhome/daemon/watch
+	./myhome/dayplan
 	./myhome/devices
 	./myhome/devices/impl
 	./myhome/electricity

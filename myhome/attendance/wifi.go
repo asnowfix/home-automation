@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"net"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -45,10 +46,12 @@ const (
 	// last station list for. Measured on the NAS (2026-12-09): out of 1,570
 	// polls, 2 failed, each alone; so a single failure says nothing.
 	keepLast = 3
-	// missAfter is how many successful polls in a row a known device must be
-	// missing from every access point before it is recorded as disconnected,
-	// so a station list caught mid-reassociation does not produce an event.
-	missAfter = 2
+	// DefaultDisconnectAfter is how long a known device must have been missing
+	// from every access point before it is recorded as disconnected. Battery
+	// sensors leave the network for minutes between transmissions (measured on
+	// the NAS, 2026-12-12: all gaps at most 5 min), which a poll count turned
+	// into about 570 connected/disconnected events a day (#958).
+	DefaultDisconnectAfter = 15 * time.Minute
 	// indexRefresh is how often the MAC-to-device index is rebuilt.
 	indexRefresh = 10 * time.Minute
 )
@@ -90,8 +93,8 @@ type apState struct {
 }
 
 type knownState struct {
-	ap      string // access point it was last seen on
-	missing int    // consecutive good polls without it
+	ap           string    // access point it was last seen on
+	missingSince time.Time // first good poll without it; zero while present
 }
 
 // Counts are the house-level station counts.
@@ -113,18 +116,31 @@ type WifiCollector struct {
 	known     map[string]*knownState // by device id
 	macs      map[string]string      // index snapshot
 	indexedAt time.Time
-	last      *Counts
+	last      *Counts // counts of the last stations_changed; nil before the baseline
+	lastDown  string  // access points not answering at that time, joined
+
+	disconnectAfter time.Duration
 }
 
 // NewWifiCollector returns a collector over sources. index and rec may be nil
 // (no known devices; nothing recorded).
 func NewWifiCollector(log logr.Logger, sources []StationSource, index DeviceIndex, rec EventRecorder) *WifiCollector {
 	c := &WifiCollector{log: log, sources: sources, index: index, rec: rec,
-		aps: map[string]*apState{}, known: map[string]*knownState{}}
+		aps: map[string]*apState{}, known: map[string]*knownState{},
+		disconnectAfter: DefaultDisconnectAfter}
 	for _, s := range sources {
 		c.aps[s.Name()] = &apState{}
 	}
 	return c
+}
+
+// SetDisconnectAfter sets how long a known device must be missing from every
+// access point before wifi.disconnected is recorded (attendance.disconnect_after).
+// Zero or negative keeps the default. Call it before Run.
+func (c *WifiCollector) SetDisconnectAfter(d time.Duration) {
+	if d > 0 {
+		c.disconnectAfter = d
+	}
 }
 
 // Run polls every period until ctx is done.
@@ -249,10 +265,14 @@ func (c *WifiCollector) Poll(ctx context.Context, now time.Time) []Event {
 				out = append(out, Event{id, ConnectedEvent, "info", map[string]any{"ap": w.ap, "signal": w.st.Signal}})
 			}
 		case k.ap != w.ap:
-			out = append(out, Event{id, RoamedEvent, "info", map[string]any{"from": k.ap, "to": w.ap, "signal": w.st.Signal}})
-			k.ap, k.missing = w.ap, 0
+			// Back from a gap, on another access point: the gap was never
+			// recorded, so neither is the move.
+			if k.missingSince.IsZero() {
+				out = append(out, Event{id, RoamedEvent, "info", map[string]any{"from": k.ap, "to": w.ap, "signal": w.st.Signal}})
+			}
+			k.ap, k.missingSince = w.ap, time.Time{}
 		default:
-			k.missing = 0
+			k.missingSince = time.Time{}
 		}
 	}
 	ids := make([]string, 0, len(c.known))
@@ -266,33 +286,40 @@ func (c *WifiCollector) Poll(ctx context.Context, now time.Time) []Event {
 		}
 		k := c.known[id]
 		// A device last seen on an access point that is not answering is
-		// unknown, not gone: leave it until that access point answers.
+		// unknown, not gone: restart its gap when that access point answers.
 		if ap := c.aps[k.ap]; ap != nil && (ap.down || ap.failures > 0) {
+			k.missingSince = time.Time{}
 			continue
 		}
-		k.missing++
-		if k.missing >= missAfter {
+		if k.missingSince.IsZero() {
+			k.missingSince = now
+		}
+		if now.Sub(k.missingSince) >= c.disconnectAfter {
 			delete(c.known, id)
 			out = append(out, Event{id, DisconnectedEvent, "info", map[string]any{"ap": k.ap}})
 		}
 	}
 
-	if baseline || counts != *c.last {
+	// Recorded only when it matters for presence: the private-address count
+	// (phones) or the set of access points not answering changed. Total, known
+	// and per-access-point counts ride along in the data (#958).
+	var down []string
+	for _, s := range c.sources {
+		if ap := c.aps[s.Name()]; ap.down || !ap.seen {
+			down = append(down, s.Name())
+		}
+	}
+	downKey := strings.Join(down, ",")
+	if baseline || counts.Private != c.last.Private || downKey != c.lastDown {
 		data := map[string]any{"total": counts.Total, "private": counts.Private, "known": counts.Known, "aps": byAP}
 		if !allUp {
-			var down []string
-			for _, s := range c.sources {
-				if ap := c.aps[s.Name()]; ap.down || !ap.seen {
-					down = append(down, s.Name())
-				}
-			}
 			data["down"] = down
 		}
 		if baseline {
 			data["first"] = true
 		}
 		out = append(out, Event{HouseDeviceID, StationsChangedEvent, "info", data})
-		c.last = &counts
+		c.last, c.lastDown = &counts, downKey
 	}
 	return out
 }

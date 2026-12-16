@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/asnowfix/home-automation/internal/myhome"
+	"github.com/asnowfix/home-automation/myhome/attendance"
 	"github.com/asnowfix/home-automation/myhome/ctl/options"
 	"github.com/asnowfix/home-automation/myhome/events/metricsdb"
 	mqttclient "github.com/asnowfix/home-automation/myhome/mqtt"
@@ -392,9 +393,11 @@ var runCmd = &cobra.Command{
 // an OpenWrt-based access point with no device password accepts.
 func readAttendanceConfig(v *viper.Viper) {
 	v.SetDefault("attendance.poll", "60s")
+	v.SetDefault("attendance.disconnect_after", attendance.DefaultDisconnectAfter.String())
 	v.SetDefault("attendance.ap_username", "root")
 	options.Flags.AttendanceAccessPoints = v.GetStringSlice("attendance.access_points")
 	options.Flags.AttendancePoll = v.GetDuration("attendance.poll")
+	options.Flags.AttendanceDisconnectAfter = v.GetDuration("attendance.disconnect_after")
 	options.Flags.AttendanceAPUsername = v.GetString("attendance.ap_username")
 	options.Flags.AttendanceAPPassword = v.GetString("attendance.ap_password")
 	// SNMP access points (#943). The community is a secret: .env only.

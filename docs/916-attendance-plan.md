@@ -200,10 +200,11 @@ from the access points (the indoor ones first).
    one refused login stops, timeout, no secret in errors). ✅ DONE
 2. **Wi-Fi station collector** (`myhome/attendance/wifi.go`, `ubus.go`), wired into the daemon,
    configured by `attendance.access_points`, off when empty. It records:
-   - `wifi.connected` / `wifi.disconnected` (after 2 good polls missing) / `wifi.roamed` for devices
+   - `wifi.connected` / `wifi.disconnected` (after the device has been missing for `attendance.disconnect_after`, default 15 min, #958) / `wifi.roamed` for devices
      myhome knows by MAC, silent at the first poll after a start;
-   - `wifi.stations_changed` on device `house`: total, private and known counts, in all and per
-     access point, plus the access points not answering;
+   - `wifi.stations_changed` on device `house`, only when the private count or the set of access
+     points not answering changes (and at the baseline); total, private and known counts, in all
+     and per access point, ride in its data (#958);
    - `wifi.ap_down` after 4 failed polls in a row (keep-last for 3), `wifi.ap_up`.
 
    Unknown addresses are counted, never stored. Done when `make test` passes; then on the NAS:

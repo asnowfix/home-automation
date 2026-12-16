@@ -3,7 +3,7 @@
 This plan covers the core service (#941 steps 0 to 5). The consumers (vacuum start and dock, notice
 service, heaters, presence calendar and day types) are planned in the epic #941.
 
-> Last updated: 2026-12-11. Phase 1 done; phase 2 code done, NAS pending.
+> Last updated: 2026-12-11. Phase 1 done; phase 2 code done, NAS pending; phase 4 done.
 
 ## Goal
 
@@ -200,10 +200,11 @@ from the access points (the indoor ones first).
    one refused login stops, timeout, no secret in errors). ✅ DONE
 2. **Wi-Fi station collector** (`myhome/attendance/wifi.go`, `ubus.go`), wired into the daemon,
    configured by `attendance.access_points`, off when empty. It records:
-   - `wifi.connected` / `wifi.disconnected` (after 2 good polls missing) / `wifi.roamed` for devices
+   - `wifi.connected` / `wifi.disconnected` (after the device has been missing for `attendance.disconnect_after`, default 15 min, #958) / `wifi.roamed` for devices
      myhome knows by MAC, silent at the first poll after a start;
-   - `wifi.stations_changed` on device `house`: total, private and known counts, in all and per
-     access point, plus the access points not answering;
+   - `wifi.stations_changed` on device `house`, only when the private count or the set of access
+     points not answering changes (and at the baseline); total, private and known counts, in all
+     and per access point, ride in its data (#958);
    - `wifi.ap_down` after 4 failed polls in a row (keep-last for 3), `wifi.ap_up`.
 
    Unknown addresses are counted, never stored. Done when `make test` passes; then on the NAS:
@@ -214,6 +215,30 @@ from the access points (the indoor ones first).
 4. `decide.go` and its table tests: no `absent` before the hold after start; no `absent` while
    unhealthy; a gap shorter than the hold gives no `absent`; each activity source ends `absent`; a
    re-reported door state does not count; `unknown` never becomes `absent` directly.
+   ✅ DONE: `myhome/attendance/decide.go` (`Machine`: `NewMachine`, `Sample`, `Activity`, `Tick`,
+   `Status`; `ActivityFilter.Classify` for the activity sources), tests in `decide_test.go`. Choices
+   made where the rules above leave room, each covered by a test:
+   - losing health resets the station hold (stations not seen are not "0 stations") and pauses the
+     quiet hold, so after any outage `absent` needs a fresh `stations_absent_after` of healthy samples;
+   - positive evidence wins over health: a non-zero count from the sources still up, or activity,
+     gives `present` while a source is down; `present` then holds for `quiet_after` after the last
+     activity before it falls to `unknown`;
+   - the first state of a door sensor or input seen after a start is a baseline, not a change;
+   - any switch change on a configured activity device is a gate command, whatever its `source`.
+
+   Restart survival (owner, 2026-12-12) ✅ DONE in the same file: `(*Machine).Snapshot()` /
+   `RestoreMachine(cfg, snap, now, maxAge)` and `(*ActivityFilter).Snapshot(now)` /
+   `RestoreActivityFilter(devices, snap, now, maxAge)`, with JSON types `MachineSnapshot` and
+   `FilterSnapshot`. A snapshot older than `maxAge`, or taken after `now`, is refused, and the
+   machine starts fresh (`unknown`, cause `start`). A restored machine resumes with its original
+   `since`, cause and hold progress. The time between the snapshot and the restart adds nothing to
+   the holds. Until its first sample, a restored state is kept for at most `maxAge` after the
+   snapshot was taken; past that, or on an unhealthy first sample, it falls to `unknown`. Stations
+   or activity still give `present` at once. Restored door and input baselines make the first
+   change after a restart count. Part B (phase 5) saves both snapshots as one overwritten row in
+   `myhome.db` on every state change, at SIGTERM and every `attendance.save_period`. It restores
+   them at start when they are younger than `attendance.restore_max_age` (default 5m), and records
+   `attendance.changed` with cause `restored` (`CauseRestored`, plus the snapshot's age) or `start`.
 5. Service: topic, RPC, events, configuration, off by default, fed by the collector and the
    activity listeners. Done when `make test` passes and the daemon starts with and without access
    points configured.

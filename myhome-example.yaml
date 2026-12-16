@@ -249,6 +249,9 @@ sfr:
 # attendance:
 #   access_points: ["192.168.1.10", "192.168.1.11"]
 #   poll: 60s
+#   # A known device is recorded wifi.disconnected only once missing from every
+#   # access point this long (battery sensors vanish for minutes). Default 15m.
+#   disconnect_after: 15m
 #   # The login belongs in .env (MYHOME_ATTENDANCE_AP_USERNAME/_PASSWORD).
 #   # Default: root with an empty password (no device password set).
 #   ap_username: root

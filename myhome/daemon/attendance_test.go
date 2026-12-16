@@ -4,6 +4,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/asnowfix/home-automation/myhome/ctl/options"
 	"github.com/go-logr/logr/funcr"
@@ -95,5 +96,25 @@ func TestAttendanceSNMPConfigFromEnv(t *testing.T) {
 	}
 	if f.SNMPGetCommunity != testCommunity {
 		t.Errorf("community not read from the environment")
+	}
+}
+
+func TestAttendanceDisconnectAfterConfig(t *testing.T) {
+	saved := options.Flags
+	t.Cleanup(func() { options.Flags = saved })
+
+	readAttendanceConfig(viper.New())
+	if got := options.Flags.AttendanceDisconnectAfter; got != 15*time.Minute {
+		t.Errorf("default = %v, want 15m", got)
+	}
+
+	t.Setenv("MYHOME_ATTENDANCE_DISCONNECT_AFTER", "7m")
+	v := viper.New()
+	v.SetEnvPrefix("MYHOME")
+	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
+	v.AutomaticEnv()
+	readAttendanceConfig(v)
+	if got := options.Flags.AttendanceDisconnectAfter; got != 7*time.Minute {
+		t.Errorf("from env = %v, want 7m", got)
 	}
 }

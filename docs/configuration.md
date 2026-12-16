@@ -689,8 +689,8 @@ Credentials for the SFR home gateway. Authentication is skipped when either valu
 
 The attendance service (#916, epic #941) answers "is anybody home?". Its first source records the Wi-Fi stations of the house's access points in the events database, every `attendance.poll`:
 
-- `wifi.connected`, `wifi.disconnected` and `wifi.roamed` for devices myhome knows by MAC address (Shelly devices and the like);
-- `wifi.stations_changed` on device `house`: the number of stations, of stations with a private (locally administered) address, as phones use, and of known devices, in all and per access point;
+- `wifi.connected`, `wifi.disconnected` and `wifi.roamed` for devices myhome knows by MAC address (Shelly devices and the like). A device is recorded `wifi.disconnected` only once it has been missing from every access point for `attendance.disconnect_after`; one that comes back sooner is not recorded at all (battery sensors leave the network for a few minutes between transmissions). A device last seen on an access point that is not answering is not counted as missing;
+- `wifi.stations_changed` on device `house`, when the number of stations with a private (locally administered) address, as phones use, changes or when the set of access points not answering changes, and once after a start. Its data carries the total, private and known counts, in all and per access point;
 - `wifi.ap_down` (after 4 failed polls in a row) and `wifi.ap_up`.
 
 Addresses of devices myhome does not know are counted, never stored or logged. The service is enabled when `attendance.access_points` or `attendance.snmp_access_points` is not empty. The access points in `attendance.access_points` must speak OpenWrt ubus JSON-RPC (`http://<ap>/ubus`). Those in `attendance.snmp_access_points` are read over SNMP v2c (port 161, 3 s timeout, one retry): the client table is a vendor table, so its OID is configuration, never code. The agent gives no signal strength, so a phone seen by both kinds of access point counts once, on the ubus one. An SNMP access point with no client OID or no community is logged as an error and skipped.
@@ -699,6 +699,7 @@ Addresses of devices myhome does not know are counted, never stored or logged. T
 |-----|---------|---------|-------------|
 | `attendance.access_points` | `MYHOME_ATTENDANCE_ACCESS_POINTS` | — | Addresses of the access points (list; space-separated in the environment) |
 | `attendance.poll` | `MYHOME_ATTENDANCE_POLL` | `60s` | How often the station lists are read |
+| `attendance.disconnect_after` | `MYHOME_ATTENDANCE_DISCONNECT_AFTER` | `15m` | How long a known device must be missing from every access point before `wifi.disconnected` is recorded |
 | `attendance.ap_username` | `MYHOME_ATTENDANCE_AP_USERNAME` | `root` | ubus login of the access points |
 | `attendance.ap_password` | `MYHOME_ATTENDANCE_AP_PASSWORD` | empty | ubus password; empty for access points with no device password. Keep it in `.env` |
 | `attendance.snmp_access_points` | `MYHOME_ATTENDANCE_SNMP_ACCESS_POINTS` | — | Addresses of the access points read over SNMP (list; space-separated in the environment) |

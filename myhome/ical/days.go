@@ -34,7 +34,8 @@ const DateLayout = "2006-01-02"
 //   - a timed event covers a day only if it runs from that day's midnight (or
 //     before) to the next midnight (or after);
 //   - events with STATUS:CANCELLED are ignored;
-//   - recurrence rules (RRULE) are not expanded: only the first occurrence counts.
+//   - recurrence rules (RRULE) are not expanded: only the first occurrence
+//     counts (follow-up: #966).
 func CoveredDays(r io.Reader, from time.Time, n int) ([]string, error) {
 	loc := from.Location()
 	windowStart := time.Date(from.Year(), from.Month(), from.Day(), 0, 0, 0, 0, loc)

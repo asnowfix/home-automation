@@ -357,14 +357,14 @@ The day plan (#946, epic #941) gives the day type of the house and of each room 
 Inputs, highest priority first:
 
 1. **House away calendar** (optional): a day covered entirely by one of its events is `away` for the house and every room. A departure evening or a return morning is not a whole day and keeps its weekday type.
-2. **Room booking calendars**: each room's existing `ical_url` (set with `temperature.set`). An all-day event makes that room `home-office` that day; the rest of the house keeps its weekday type. Timed events stay agenda slots on `myhome/rooms/<id>/agenda` and do not change the day type.
+2. **Room booking calendars**: each room's existing `ical_url` (set with `temperature.set`). A whole-day event (an all-day event, or a timed one running from midnight to midnight) makes that room `home-office` that day; the rest of the house keeps its weekday type. A timed booking (for example 09:00-17:00) does **not** make the room `home-office`: it stays an agenda slot on `myhome/rooms/<id>/agenda` and does not change the day type.
 3. **Weekday defaults** (`temperature.setweekdaydefault`), else `day-off` on Saturday and Sunday and `work-day` otherwise.
 
-`away` and `home-office` are proposed names, pending agreement in #947; until then no heater reads them.
+The day types are `work-day`, `day-off`, `away` and `home-office`. All four are accepted by `temperature.setweekdaydefault`, `temperature.setkindschedule` and the matching `ctl temperature` commands. Heaters start reading the plan with #947.
 
 Output: retained JSON on `myhome/dayplan`, and the RPC verb `dayplan.get` returns the same document. Each day carries the input that decided it (`away-calendar`, `booking-calendar`, `weekday-default`), and each calendar reports `ok`, `last_success` and the last error, never its URL.
 
-Internet-optional: each fetch is bounded by `dayplan.fetch_timeout`. A failed fetch keeps that calendar's last good dates (31 days ahead, kept in `myhome.db`, so they survive a restart). A calendar that has never been fetched contributes nothing, and its days follow the weekday defaults. Recurrence rules (`RRULE`) are not expanded: only the first occurrence of a recurring event counts.
+Internet-optional: each fetch is bounded by `dayplan.fetch_timeout`. A failed fetch keeps that calendar's last good dates (31 days ahead, kept in `myhome.db`, so they survive a restart). A calendar that has never been fetched contributes nothing, and its days follow the weekday defaults. Recurrence rules (`RRULE`) are not expanded: only the first occurrence of a recurring event counts (follow-up: #966).
 
 | Key | Environment | Default | Meaning |
 |---|---|---|---|

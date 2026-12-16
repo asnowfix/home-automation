@@ -10,15 +10,10 @@ import "time"
 // DayPlanTopic is the retained MQTT topic carrying the current DayPlan (JSON).
 const DayPlanTopic = "myhome/dayplan"
 
-// Proposed day types produced by the day plan, in addition to DayTypeWorkDay
-// and DayTypeDayOff. PROPOSED, NOT AGREED: #947 (heaters on the day plan)
-// decides the names heaters will use. Until then nothing validates or
-// schedules them (weekday defaults and kind schedules still accept only
-// work-day and day-off), so they appear only in the published plan.
-const (
-	DayTypeAway       DayType = "away"        // house away calendar: the whole house, every room
-	DayTypeHomeOffice DayType = "home-office" // room booking calendar: that room only
-)
+// The day plan produces DayTypeAway (house away calendar: the whole house,
+// every room) and DayTypeHomeOffice (room booking calendar: that room only), in
+// addition to the weekday defaults DayTypeWorkDay and DayTypeDayOff. All four
+// are defined with DayType in temperature.go.
 
 // DayPlanSource says which input decided a day type.
 type DayPlanSource string

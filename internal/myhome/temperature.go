@@ -1,6 +1,9 @@
 package myhome
 
-import "errors"
+import (
+	"errors"
+	"strings"
+)
 
 // Temperature RPC types
 
@@ -13,9 +16,34 @@ var ErrRoomNotFound = errors.New("room not found")
 type DayType string
 
 const (
-	DayTypeWorkDay DayType = "work-day" // Working day
-	DayTypeDayOff  DayType = "day-off"  // Day off (weekend, holiday, etc.)
+	DayTypeWorkDay    DayType = "work-day"    // Working day
+	DayTypeDayOff     DayType = "day-off"     // Day off (weekend, holiday, etc.)
+	DayTypeAway       DayType = "away"        // Nobody home all day: house away calendar (#946)
+	DayTypeHomeOffice DayType = "home-office" // A room booked for home working that day (#946)
 )
+
+// DayTypes lists every valid day type, in display order.
+var DayTypes = []DayType{DayTypeWorkDay, DayTypeDayOff, DayTypeAway, DayTypeHomeOffice}
+
+// Valid reports whether d is one of DayTypes.
+func (d DayType) Valid() bool {
+	for _, v := range DayTypes {
+		if d == v {
+			return true
+		}
+	}
+	return false
+}
+
+// DayTypeNames returns the valid day types as "work-day, day-off, ...", for
+// help texts and error messages.
+func DayTypeNames() string {
+	names := make([]string, len(DayTypes))
+	for i, v := range DayTypes {
+		names[i] = string(v)
+	}
+	return strings.Join(names, ", ")
+}
 
 // RoomKind represents the type/purpose of a room
 type RoomKind string
@@ -65,7 +93,7 @@ type TemperatureGetWeekdayDefaultsParams struct {
 // Weekday defaults are global and apply to all rooms
 type TemperatureSetWeekdayDefaultParams struct {
 	Weekday int     `json:"weekday"`  // 0=Sunday, 1=Monday, ..., 6=Saturday
-	DayType DayType `json:"day_type"` // work-day or day-off
+	DayType DayType `json:"day_type"` // one of DayTypes
 }
 
 // TemperatureRoomConfig represents a room's temperature configuration
@@ -80,7 +108,7 @@ type TemperatureRoomConfig struct {
 // TemperatureKindSchedule represents comfort time ranges for a room kind and day type
 type TemperatureKindSchedule struct {
 	Kind    RoomKind               `json:"kind"`     // Room kind
-	DayType DayType                `json:"day_type"` // Day type (work-day or day-off)
+	DayType DayType                `json:"day_type"` // Day type, one of DayTypes
 	Ranges  []TemperatureTimeRange `json:"ranges"`   // Comfort time ranges
 }
 

@@ -420,3 +420,42 @@ func TestContains(t *testing.T) {
 		t.Error("expected kitchen to be absent")
 	}
 }
+
+// --- Day types accepted by the CLI setters (#946) ---
+
+func TestDayTypeSetters_AcceptEveryDayType(t *testing.T) {
+	for _, dt := range myhome.DayTypes {
+		t.Run(string(dt), func(t *testing.T) {
+			fake := withFakeClient(t)
+			fake.SetResult(myhome.TemperatureSetWeekdayDefault, &myhome.TemperatureSetWeekdayDefaultResult{Weekday: 2, DayType: dt})
+			fake.SetResult(myhome.TemperatureSetKindSchedule, &myhome.TemperatureSetKindScheduleResult{Kind: myhome.RoomKindOffice, DayType: dt})
+
+			weekdaySetCmd.SetContext(context.Background())
+			if err := weekdaySetCmd.RunE(weekdaySetCmd, []string{"2", string(dt)}); err != nil {
+				t.Errorf("weekday set %s: %v", dt, err)
+			}
+			kindScheduleSetCmd.SetContext(context.Background())
+			if err := kindScheduleSetCmd.RunE(kindScheduleSetCmd, []string{"office", string(dt), "08:00-18:00"}); err != nil {
+				t.Errorf("kind set %s: %v", dt, err)
+			}
+			if len(fake.Calls) != 2 {
+				t.Errorf("expected 2 RPC calls, got %d", len(fake.Calls))
+			}
+		})
+	}
+}
+
+func TestDayTypeSetters_RejectUnknownDayType(t *testing.T) {
+	fake := withFakeClient(t)
+	weekdaySetCmd.SetContext(context.Background())
+	if err := weekdaySetCmd.RunE(weekdaySetCmd, []string{"2", "holiday"}); err == nil || !strings.Contains(err.Error(), "home-office") {
+		t.Errorf("weekday set holiday: err = %v, want an error listing the valid day types", err)
+	}
+	kindScheduleSetCmd.SetContext(context.Background())
+	if err := kindScheduleSetCmd.RunE(kindScheduleSetCmd, []string{"office", "holiday", "08:00-18:00"}); err == nil {
+		t.Error("kind set accepted an unknown day type")
+	}
+	if len(fake.Calls) != 0 {
+		t.Errorf("an invalid day type reached the RPC: %d calls", len(fake.Calls))
+	}
+}

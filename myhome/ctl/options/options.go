@@ -40,6 +40,9 @@ const MQTT_WATCHDOG_MAX_FAILURES int = 3
 
 const MQTT_BROKER_CLIENT_LOG_INTERVAL time.Duration = 2 * time.Minute
 
+// MQTT_BROKER_CLIENT_WRITES_PENDING: 0 means Mochi's own default (8192), not a literal cap.
+const MQTT_BROKER_CLIENT_WRITES_PENDING int = 0
+
 const MQTT_RECONNECT_INTERVAL time.Duration = 2 * time.Hour
 
 const SHELLY_DEFAULT_RATE_LIMIT time.Duration = 200 * time.Millisecond
@@ -68,17 +71,20 @@ var Flags struct {
 	MqttWatchdogMaxFailures     int           // the value taken by --mqtt-watchdog-max-failures
 	MqttReconnectInterval       time.Duration // the value taken by --mqtt-reconnect-interval
 	MqttBrokerClientLogInterval time.Duration // the value taken by --mqtt-broker-client-log-interval
+	MqttBrokerClientWritesPending int // the value taken by --mqtt-broker-client-writes-pending (0 = Mochi default)
 	Via                         string
 	SwitchId                    uint32
 	EventsDir                   string
 	UiPort                      int
 	EnableGen1Proxy             bool
 	EnableOccupancyService      bool
+	OccupancyAwayAfter          time.Duration // --occupancy-away-after: quiet time before the house is "away" (#917); 0 disables
 	EnableTemperatureService    bool
 	EnableElectricityService    bool
 	ElectricityCheapIntervals   string  // "HH:MM-HH:MM[,HH:MM-HH:MM]", e.g. "23:15-07:15"
 	WeatherLatitude             float64 // decimal degrees
 	WeatherLongitude            float64 // decimal degrees
+	DisableWeatherPublisher     bool    // the value taken by --disable-weather-publisher (#700)
 	EnableMetricsExporter       bool
 	MetricsExporterPort         int
 	MetricsExporterTopic        string
@@ -89,6 +95,8 @@ var Flags struct {
 	InstanceName                string        // the value taken by --instance / -I
 	EventsDBPath                string        // path to events SQLite database
 	EventsRetention             time.Duration // retention period for event records
+	MetricsDBPath               string        // path to metrics (device-health time series) SQLite database
+	MetricsRetention            time.Duration // retention period for metric samples
 	EnableEventsService         bool          // whether to enable the event recording service
 	RemoteProxy                 string        // the value taken by --remote-proxy; delegates /devices/... to a remote myhome daemon
 	PoolDeviceID                string        // Shelly device ID for the pool pump
@@ -99,6 +107,15 @@ var Flags struct {
 	SolarStaleAfter             time.Duration // solar aggregator: a source's last reading older than this is excluded from the sum
 	SFRUsername                 string        // SFR box account username; from .env, never a flag
 	SFRPassword                 string        // SFR box account password; from .env, never a flag
+	AttendanceAccessPoints      []string      // attendance.access_points: ubus access points whose stations are recorded (#916); never a flag
+	AttendancePoll              time.Duration // attendance.poll: station-list poll period
+	AttendanceAPUsername        string        // attendance.ap_username: ubus login of the access points; from .env, never a flag
+	AttendanceAPPassword        string        // attendance.ap_password: ubus password of the access points (may be empty); from .env, never a flag
+	AttendanceSNMPAccessPoints  []string      // attendance.snmp_access_points: SNMP access points whose stations are recorded (#943); never a flag
+	AttendanceSNMPClientsOID    string        // attendance.snmp_clients_oid: client-MAC column walked on the SNMP access points (vendor OID, configuration only)
+	AttendanceSNMPCountOID      string        // attendance.snmp_count_oid: optional client-count scalar used as a cross-check
+	AttendanceDisconnectAfter   time.Duration // attendance.disconnect_after: how long a known device must be missing before wifi.disconnected (#958)
+	SNMPGetCommunity            string        // snmp.get_community: read-only SNMP v2c community; secret, from .env, never a flag
 	VacuumBLID                  string        // robot vacuum id (BLID); from .env, never a flag
 	VacuumPassword              string        // robot vacuum local password; from .env, never a flag
 	VacuumHost                  string        // robot vacuum fixed address; empty = discovery by BLID; never a flag

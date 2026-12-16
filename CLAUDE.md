@@ -22,7 +22,17 @@ make tidy           # tidy all workspace modules
 # Run the full daemon locally against the real home MQTT broker (needed to test UI/RPC changes
 # against live devices, e.g. via a browser at http://127.0.0.1:6080). Run from the worktree
 # whose code you want to test — each worktree's `go run` builds its own checked-out sources.
-go run ./myhome daemon run --instance local --mqtt-broker tcp://<nas-address>:1883
+# Use `python3 -I scripts/myhome-local-daemon.py` (below): it owns the safe flags, so a bare
+# `daemon run --instance local` is NOT safe against the real broker. See the warning after it.
+
+# WARNING: a side daemon shares the real broker with production, and `--instance local` scopes only
+# the RPC topic. With an empty local DB it would auto-set-up every device it hears (config, firmware,
+# KVS and script writes), reconcile them hourly, and publish `myhome/occupancy`, the room
+# temperature ranges that heater.js reads and the retained weather forecast (#700). The script's `SAFE_DAEMON_FLAGS` turn all of that
+# off (the list lives only there), and it drops `.env` and MYHOME_* variables: `.env` credentials
+# (vacuum, Beem, SFR) would take over the vacuum connection and publish solar availability.
+# Writes you start yourself remain possible and no flag blocks them: UI switch toggles, device setup,
+# set-room, heater config, the device web-UI proxy, `ctl --instance local ...`.
 
 go test ./internal/myhome/...                    # single package
 go test -v -run TestName ./path/to/package       # specific test
@@ -44,6 +54,8 @@ go run ./tools/classify-events [events-dir] [testdata-dir]   # classify raw even
 ```
 
 To query live devices, use the built-in MCP server (`shelly_list`, `shelly_call` tools). It is pre-configured in `.mcp.json` with MQTT broker `tcp://<nas-address>:1883` and approved via `enabledMcpjsonServers` in `.claude/settings.json`. The `.mcp.json` command automatically runs `go generate ./internal/myhome/ui/...` on first use in a fresh worktree (fetches CSS/JS assets required to compile); this needs internet access once per worktree. Restart Claude Code to activate.
+
+`python3 -I scripts/myhome-ctl.py [ctl-args...]` (default `mcp`) runs the missing `go generate` steps of a fresh worktree, then `go run ./myhome ctl --instance myhome`, toward the MAIN instance; it is what `.mcp.json` calls (replaces `myhome-local.sh`, kept until verified). `python3 -I scripts/myhome-local-daemon.py` starts a LOCAL read-only daemon (instance `local`, home broker, #700 safe flags, scrubbed environment) in `~/.local/state/myhome/local-side-instance` (platform equivalents): it alone resets that directory's `myhome.db`, runs `db export` from the main daemon, then `db import` into the local one. Tests: `python3 -I -m unittest discover -s scripts -p 'test_*.py'`.
 
 `make test` is canonical — never bare `go test ./...` (it skips workspace sub-modules). New CI test commands must also invoke `make test`, not go directly to `go test`.
 
@@ -337,16 +349,27 @@ The discipline that made this recoverable:
 - **`dpkg -i` runs the package's postinst, and that is not just a binary swap.** `update.sh` itself
   only fetches the `.deb` and runs `dpkg -i`, but the postinst then (a) runs
   `myhome ctl shelly script update '*'`, pushing the packaged scripts to **every known device that
-  already has the script loaded** whose KVS version marker (`script/<name>` = sha1 of the packaged
-  source) differs — that includes the production pool pump if it carries a hand-deployed build;
+  already has the script loaded** whose KVS version marker (`script/<name>`, **without** the `.js`
+  suffix, e.g. `script/blu-publisher`, = sha1 of the packaged unminified source) differs, or is
+  missing **and** the installed code differs from the packaged one (since #897 a missing marker
+  triggers a one-time `Script.GetCode` comparison: identical code only gets its marker written,
+  `marker-restored`; unreadable code is left alone, `skipped`). Before #895 the key was `script/<name>.js`, which Gen3 firmware rejects (dots); the
+  legacy key is still read as a fallback and its value copied to the new key (never for
+  `pool-pump.js`), but not deleted until a later release. Since #863 it **never uploads `pool-pump.js`** (that needs `--include-pump`, by hand),
+  runs a `--dry-run` first, and appends both runs to `/var/lib/myhome/script-update.log`, one line
+  per device and script (`up-to-date`, `updated (old -> new)`, `marker-restored`, `refused`,
+  `not-packaged`, `skipped`, `failed: <reason>`);
   (b) `systemctl reenable`s **both** timers, so a merely *disabled* update timer comes back (a
   *masked* one makes postinst fail, see below); (c) prompts for credentials and rewrites
-  `/var/lib/myhome/.env` when stdin is a tty and `DEBIAN_FRONTEND` is not `noninteractive`. There is
-  no dry-run; to preview (a), compare each device's `script/<name>` KVS value with `sha1sum` of the
-  packaged `internal/shelly/scripts/<name>`.
+  `/var/lib/myhome/.env` when stdin is a tty and `DEBIAN_FRONTEND` is not `noninteractive`. To
+  preview (a), run `myhome ctl shelly script update --dry-run '*'` (reads `Script.List`, the
+  markers and, for a script without a marker, its code; writes nothing; on a binary older than #863, compare each device's `script/<name>.js` (or, since #895, `script/<name>`) KVS value with
+  `sha1sum` of the packaged `internal/shelly/scripts/<name>.js`).
 - Pool provisioning (`Setup`/`AddDevice`/`UpdateDevice`) is reachable **only** from `myhome/ctl/pool/`,
-  never from the daemon; the daemon's auto-setup applies solely to devices lacking `watchdog.js` as
-  script #1. A `dpkg` exit code of 1 with state `iF` is expected while the timer is masked: postinst
+  never from the daemon; the daemon's auto-setup applies to any Gen2 device whose KVS marker
+  `script/setup/done` is missing (`IsDeviceSetUp`, called from `myhome/devices/impl/manager.go`; the
+  marker is defined in `internal/myhome/shelly/setup/setup.go`), not only to devices lacking
+  `watchdog.js`; a daemon with an empty DB treats every device as new (#700). A `dpkg` exit code of 1 with state `iF` is expected while the timer is masked: postinst
   tries to enable it, systemd refuses, and it **aborts there**. Binary, unit file and the daemon
   restart have already happened, but the steps *after* the timer handling have **not** run
   (measured 2026-11-06, v0.13.3): the `myhome ctl shelly script update '*'` push and the
@@ -355,12 +378,54 @@ The discipline that made this recoverable:
   `sudo systemctl enable --now myhome-db-backup.timer`. Also remove any local
   `myhome.service.d/` override (e.g. `no-runtime-max.conf`) and `systemctl daemon-reload`, or the
   packaged `RuntimeMaxSec` is silently overridden.
-- **A draft release is validated as a whole, through a real package installation.** Install the
+- **Test locally with a side instance before upgrading the NAS (default procedure since 2026-11-21).**
+  The NAS runs the house, so it is the last place to find out a release misbehaves. Before any
+  `dpkg -i` on it, have a **side agent** run the release as a **local side instance connected to
+  the home broker**, using the existing launcher and not a hand-made command line:
+  `python3 -I scripts/myhome-local-daemon.py`, run from a worktree checked out at the tag under
+  test (it builds that checkout). The launcher first mirrors the devices known by the main
+  instance (`ctl --instance myhome db export` from the main daemon over MQTT, read-only, then
+  `ctl --instance local db import` into the side instance's own database), then runs the daemon as
+  instance `local` with the #700 read-only flags (no auto-setup, no reconcile, no mDNS publishing,
+  no weather publisher...), so it does not write to devices. Never start a side daemon with a
+  hand-built command line: a default `daemon run` on the real broker runs every service, including
+  ones that act on devices and publish retained topics.
+  Measure what the change touches (e.g. how long the side daemon takes to answer `ctl` RPC, which
+  the launcher shows as its "not answering yet (n/20)" probe lines) and compare with the version
+  currently on the NAS. Do not try a loopback-only network namespace instead: the daemon's own MQTT
+  client resolves its broker through the mDNS resolver (`internal/myhome/net/resolver.go`), which
+  needs a default gateway and a multicast-capable interface, so startup fails (measured 2026-11-21;
+  `unshare -rn` is also refused on the maintainer's workstation).
+  Exceptions, where the real broker or proxy is the thing under test: changes to MQTT or proxy
+  behaviour. State the exception and its rollback (the previous release's `.deb`, checksum-verified)
+  before installing. Measured motivation, 2026-11-21: v0.14.1 installed on the NAS and its daemon
+  never answered `ctl` RPC for 15 minutes (v0.14.0 answered in ~80 s), which took a rollback to
+  find out.
+- **Small operational gotchas (2026-11-21).** A device can take a **new DHCP address after a
+  reboot** (the pump went `.64` -> `.61`): address devices by their `.local` name, and when one
+  "disappears" re-resolve the name before concluding it is off the network. #861-style PRs are
+  merged with **merge commits** here: to backport, cherry-pick the PR's feature commit, not the merge
+  (`git cherry-pick -x <commit>`; a merge commit fails without `-m`). Over `ssh`, `pkill -f <pattern>`
+  matches the ssh command line itself and kills the session: put watchers in a script file and match
+  on its name. Never `select *` from `vacuum_robots`/`vacuum_regions` (robot id and credentials):
+  name the columns.
+- **A draft release is validated as a whole, through a real package installation** — once the local
+  test above is green. Install the
   draft's `.deb` for the host's architecture (`dpkg -i`, `DEBIAN_FRONTEND=noninteractive`, after
   verifying its checksum) and run the postinst follow-ups above. Do not validate a draft by
-  hand-copying its binary, units or scripts, and do not skip or "preview away" parts of the install:
-  the script marker (`script/<name>` = sha1 of the packaged source) already makes the script push a
-  no-op on every device that is up to date. Installing an *individual* binary, script or config file
+  hand-copying its binary, units or scripts. **Correction, measured 2026-11-21 (#863): the script
+  push is NOT a no-op on devices that are up to date.** A second `script update '*'` minutes after
+  the first re-uploaded `watchdog.js` on ~31 devices and `pool-pump.js` on the production pump, whose
+  script then stopped with `out_of_memory` until the device was rebooted (heap peak at the Pro1
+  ceiling, #864). Causes found in the code (#863, desk analysis, not yet reproduced on hardware): a
+  confirmation-gap upload never wrote the marker; a failed marker write was only logged; and the
+  postinst's single `--wait 180s` deadline across every device (all run in parallel) could cut an
+  upload after `Script.Stop` or before its marker write. Since #863 that section is detached from the
+  deadline and a missed marker is reported as `failed`. So: **do not run `script update '*'` after an install** unless the release changes
+  device scripts (`git diff <old> <new> -- internal/shelly/scripts` is empty for a broker or daemon
+  change: then skip the push entirely), never run it blind, and before any push capture the pump's
+  before-state (`Script.GetCode`, `KVS` list, status) and check its relay is OFF outside its run
+  window. Installing an *individual* binary, script or config file
   over SSH or the CLI is fine for development and debugging, but it does not count as having tested
   the release. Before the push, only check what is device-specific: the production pump relay is OFF
   and the time is outside its 23:00-00:30 winter window (#661).
@@ -489,6 +554,7 @@ is re-derived from measurement rather than guessed.
 - **Non-trivial tasks**: create a plan file under `docs/` before writing code; mark each phase done before starting the next; commit plan updates alongside the implementation.
 - **Resilience — internet-optional**: the system must remain fully operational on the local network when the internet is unreachable. Features that use remote sources (weather, cloud APIs, firmware checks) must time out and degrade gracefully; they must not block or break local operation. Always add a timeout and a fallback/no-op path before shipping any code that calls an external URL.
 - **Resilience — daemon-optional per device**: each Shelly device must continue operating normally when the `myhome` daemon is down. Cross-device automation flows (device A triggers device B via the daemon) may pause during an outage, but no device's core function may depend solely on the daemon. Before moving logic from a device script into the daemon, explicitly document the degraded mode in the PR description.
+- **Device state is pushed, never polled**: no timers or render paths that RPC a device for state; derive from events in the daemon; device-side publishes need a heap measurement. See AGENTS.md "Rule 3".
 
 ### Shelly JavaScript
 

@@ -140,9 +140,13 @@ go run ./myhome ctl shelly script debug  <device> true|false   # UDP debug — s
 go run ./myhome ctl shelly script probe  <device> <script>     # settled mem_peak measurement
 ```
 
-Embedded scripts live in `internal/shelly/scripts/`. KVS version hashes are stored under
-`script/<name>/version` and checked before upload to avoid unnecessary re-uploads — note the
-version-marker trap in #449 when force-uploading for a measurement.
+Embedded scripts live in `internal/shelly/scripts/`. KVS version hashes (sha1 of the source) are stored under
+`script/<name>` (no `.js`, #895; legacy `script/<name>.js` is read as a fallback because Gen3
+firmware rejects dotted keys) and checked before upload to avoid unnecessary re-uploads — note the
+version-marker trap in #449 when force-uploading for a measurement. A loaded script with **no**
+marker is not re-uploaded blindly (#897): its installed code is read once (`Script.GetCode`) and,
+if it equals the packaged source (raw or minified), only the marker is written (`marker-restored`);
+unreadable code is left alone (`skipped`). `pool-pump.js` is excluded from that read.
 
 ### `--no-minify` does not always work — the device has a source-length limit
 
@@ -294,12 +298,13 @@ tolerate their absence rather than treating 0 as a measurement.
 (90-day retention, see `CLAUDE.md`) is the only record, and it has **no script start / stop / crash
 event** for any device. Use these proxies, measured on `mezzanine` 2026-11-02/03 (#661):
 
-- A device `config_changed` event (cfg_rev +1) at a time nothing else was configuring means a script
-  **(re)started and ran its init**. `pool-pump.js` init issues `Sys.SetConfig` (step 1/4), `Input.SetConfig`
-  and `Switch.SetConfig`.
-- A `pool.run_window` within ~10 s of that `config_changed` means **init completed**. A `config_changed`
-  with no `run_window` after it means init died or stalled. A missing sunrise `pool.run_window` means the
-  script was not alive that morning.
+- **Builds that write component config only when it differs (#864):** a normal `pool-pump.js` start
+  issues no `Sys`/`Input`/`Switch.SetConfig`, so it emits **no** `config_changed`. Use the
+  `pool.run_window` event instead: the boot daily check runs about 90 s after init completes. A missing
+  sunrise `pool.run_window` still means the script was not alive that morning.
+- **Older builds** (v0.14.8 and before): a device `config_changed` event (cfg_rev +1) at a time nothing
+  else was configuring means the script **(re)started and ran its init**, and a `pool.run_window` within
+  ~10 s of it means **init completed**.
 - Calibration — which RPCs bump `cfg_rev` (so which can fake a "restart"):
 
 | RPC | bumps cfg_rev? |
@@ -309,8 +314,8 @@ event** for any device. Use these proxies, measured on `mezzanine` 2026-11-02/03
 | `Script.Create`, `Script.Delete` | **yes** |
 | `Sys.SetConfig` (even a no-op) | **yes** |
 
-  So a re-upload of an existing script emits **no** `config_changed` of its own; the event comes from
-  the script's own init. `Script.Start` on an already-running script returns `{"was_running":true}` and
+  So a re-upload of an existing script emits **no** `config_changed` of its own; on older builds the
+  event comes from the script's own init. `Script.Start` on an already-running script returns `{"was_running":true}` and
   does nothing.
 - **`config_changed` is lossy**: nothing is recorded while the daemon (which is also the MQTT broker)
   is down, so `cfg_rev` has gaps. Absence of the event is not evidence that nothing happened.

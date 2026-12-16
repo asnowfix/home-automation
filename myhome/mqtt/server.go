@@ -7,6 +7,7 @@ import (
 	mynet "github.com/asnowfix/home-automation/internal/myhome/net"
 	"net"
 	"os"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -19,12 +20,12 @@ import (
 	"github.com/mochi-mqtt/server/v2/listeners"
 )
 
-func Broker(ctx context.Context, log logr.Logger, resolver mynet.Resolver, program string, info []string, clientLogInterval time.Duration, noMdns bool, v *viper.Viper) error {
+func Broker(ctx context.Context, log logr.Logger, resolver mynet.Resolver, program string, info []string, clientLogInterval time.Duration, noMdns bool, v *viper.Viper, clientWritesPending int) error {
 	log = log.WithName("MqttBroker")
 	log.Info("Starting MyHome", "program", program, "info", info, "clientLogInterval", clientLogInterval, "noMdns", noMdns)
 
 	// Load broker configuration from Viper (or use defaults)
-	opts := loadBrokerConfig(ctx, log, v)
+	opts := loadBrokerConfig(ctx, log, v, clientWritesPending)
 
 	// Logger specifies a custom configured implementation of log/slog to override
 	// the servers default logger configuration. If you wish to change the log level,
@@ -59,6 +60,12 @@ func Broker(ctx context.Context, log logr.Logger, resolver mynet.Resolver, progr
 		return err
 	}
 	log.Info("Debug hook added")
+
+	// Make dropped messages (client outbound queue full) visible
+	if err := mqttServer.AddHook(newDropLogger(log.WithName("drops"), dropLogInterval, time.Now), nil); err != nil {
+		log.Error(err, "error adding MQTT dropped-message hook")
+		return err
+	}
 
 	// Allow all connections.
 	log.Info("Adding auth hook")
@@ -141,7 +148,8 @@ func Broker(ctx context.Context, log logr.Logger, resolver mynet.Resolver, progr
 					for id := range clients {
 						clientIds = append(clientIds, id)
 					}
-					log.Info("MQTT broker connected clients", "count", len(clients), "client_ids", clientIds)
+					log.Info("MQTT broker connected clients", "count", len(clients), "client_ids", clientIds,
+						"messages_dropped", atomic.LoadInt64(&mqttServer.Info.MessagesDropped))
 				}
 			}
 		}(log.WithName("monitor"))
@@ -164,23 +172,7 @@ func Broker(ctx context.Context, log logr.Logger, resolver mynet.Resolver, progr
 				log.Info("Stopping MQTT broker stale client cleanup")
 				return
 			case <-ticker.C:
-				clients := mqttServer.Clients.GetAll()
-				staleCount := 0
-
-				for id, client := range clients {
-					// Check if client connection is already closed/dead
-					// Closed() returns true if the client has been stopped
-					if client.Closed() {
-						log.Info("Removing closed client from registry",
-							"client_id", id,
-							"stop_time", time.Unix(client.StopTime(), 0))
-
-						// Delete the client from the registry
-						// The client is already stopped, we just need to clean up the registry
-						mqttServer.Clients.Delete(id)
-						staleCount++
-					}
-				}
+				staleCount := removeClosedClients(log, mqttServer.Clients, mqttServer.Clients.GetAll())
 
 				if staleCount > 0 {
 					// Get fresh count after deletions (clients variable is a snapshot from before deletions)
@@ -201,4 +193,39 @@ func Broker(ctx context.Context, log logr.Logger, resolver mynet.Resolver, progr
 	}(log.WithName("cleanup"))
 
 	return nil
+}
+
+// removeClosedClients deletes from the broker's client registry every client of snapshot that is
+// closed, and returns how many it deleted. snapshot is a copy of the registry taken earlier
+// (Clients.GetAll()), so it is passed in explicitly: that is what lets a test reproduce a client
+// reconnecting between the snapshot and the deletion (#858).
+//
+// Deleting a registry entry does not touch Mochi's topic index: subscriptions stay indexed by
+// client id, so a later connection with the same id keeps receiving them (Mochi resolves the id
+// through the registry at delivery time).
+func removeClosedClients(log logr.Logger, registry *mochiServer.Clients, snapshot map[string]*mochiServer.Client) int {
+	removed := 0
+	for id, client := range snapshot {
+		// Closed() returns true if the client has been stopped
+		if !client.Closed() {
+			continue
+		}
+		// The snapshot may be stale: if the client reconnected since, the registry holds its live
+		// successor under the same id, and deleting by id would make that connection deaf to every
+		// live publish while its socket and keepalive stay up (#858). Only delete the entry that is
+		// still the closed client. Mochi offers no compare-and-delete, so a reconnect landing
+		// between this Get and the Delete below is still possible, but that window no longer spans
+		// the log write or the rest of the loop.
+		if current, ok := registry.Get(id); !ok || current != client {
+			continue
+		}
+		log.Info("Removing closed client from registry",
+			"client_id", id,
+			"stop_time", time.Unix(client.StopTime(), 0))
+
+		// The client is already stopped, we just need to clean up the registry
+		registry.Delete(id)
+		removed++
+	}
+	return removed
 }

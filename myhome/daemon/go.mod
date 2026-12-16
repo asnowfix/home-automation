@@ -6,6 +6,7 @@ toolchain go1.25.3
 
 require (
 	github.com/asnowfix/home-automation/myhome/mqtt v0.0.0-00010101000000-000000000000
+	github.com/asnowfix/home-automation/myhome/attendance v0.0.0-00010101000000-000000000000
 	github.com/asnowfix/home-automation/pkg/beem v0.0.0-00010101000000-000000000000
 	github.com/go-logr/logr v1.4.3
 	github.com/kardianos/service v1.2.4
@@ -20,3 +21,7 @@ require (
 
 replace github.com/asnowfix/home-automation/myhome/mqtt => ../mqtt
 replace github.com/asnowfix/home-automation/pkg/beem => ../../pkg/beem
+
+replace github.com/asnowfix/home-automation/myhome/attendance => ../attendance
+
+replace github.com/asnowfix/home-automation/pkg/ubus => ../../pkg/ubus

@@ -129,3 +129,31 @@ func TestHandleNotifyEvent_ShellyBLU(t *testing.T) {
 		t.Errorf("Data %q should contain relay device id %q", *e.Data, relaySrc)
 	}
 }
+
+// TestHandleNotifyStatus_SwitchSource checks that the device's "source" for an
+// output change (what triggered it: a wall input, HTTP, MQTT, a schedule...) is
+// kept in the event data, so a person switching a light can later be told from
+// an automation (#916).
+func TestHandleNotifyStatus_SwitchSource(t *testing.T) {
+	svc := newTestEventsService(t)
+	l := NewListener(logr.Discard(), nil, svc, nil)
+	payload := []byte(`{"src":"shelly1minig3-54320464f17c","method":"NotifyStatus",
+		"params":{"ts":1755025536.46,"switch:0":{"output":true,"source":"switch"}}}`)
+	if err := l.handleNotifyStatus(context.Background(), payload); err != nil {
+		t.Fatalf("handleNotifyStatus: %v", err)
+	}
+	evts, err := svc.Store().Query(context.Background(), events.Query{})
+	if err != nil {
+		t.Fatalf("Query: %v", err)
+	}
+	if len(evts) != 1 || evts[0].Event != "switch.on" || evts[0].Data == nil {
+		t.Fatalf("events = %+v", evts)
+	}
+	var data map[string]any
+	if err := json.Unmarshal([]byte(*evts[0].Data), &data); err != nil {
+		t.Fatalf("data %q: %v", *evts[0].Data, err)
+	}
+	if data["source"] != "switch" {
+		t.Fatalf("data = %v, want source=switch", data)
+	}
+}

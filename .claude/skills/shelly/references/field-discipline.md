@@ -60,6 +60,12 @@ one and it is production.
 **Not authorized:** any other device; network, MQTT or firmware configuration; unmasking
 `myhome-update.timer`; the pool's physical safety interlocks.
 
+Switch component config (`Switch.SetConfig`) is **not** a standing authorization. One recorded
+exception: on 2026-12-06 the maintainer instructed `filtration-hiver` `switch:0` to be set to
+`in_mode: detached` (no external switch is wired; only the reset button acts as an input). The
+firmware rejects `detached` with `initial_state: match_input` (-103), so `initial_state` was set to
+`off` in the same call; the before-state was `follow` / `match_input` (#938).
+
 Anything not on this list needs the maintainer's go-ahead. Ask before acting, not after.
 
 `myhome-update.timer` on the NAS is **masked deliberately** (#462) — it downgrades to

@@ -2,22 +2,23 @@ package ctl
 
 import (
 	"context"
-	"github.com/asnowfix/home-automation/internal/global"
 	"github.com/asnowfix/home-automation/hlog"
+	"github.com/asnowfix/home-automation/internal/global"
 	"github.com/asnowfix/home-automation/internal/myhome"
+	"github.com/asnowfix/home-automation/internal/shelly/scripts"
 	"github.com/asnowfix/home-automation/myhome/ctl/blu"
 	"github.com/asnowfix/home-automation/myhome/ctl/config"
-	ctlmcp "github.com/asnowfix/home-automation/myhome/ctl/mcp"
 	"github.com/asnowfix/home-automation/myhome/ctl/db"
 	eventsctl "github.com/asnowfix/home-automation/myhome/ctl/events"
 	"github.com/asnowfix/home-automation/myhome/ctl/fetch"
 	"github.com/asnowfix/home-automation/myhome/ctl/forget"
+	"github.com/asnowfix/home-automation/myhome/ctl/garden"
 	"github.com/asnowfix/home-automation/myhome/ctl/heater"
 	"github.com/asnowfix/home-automation/myhome/ctl/list"
+	ctlmcp "github.com/asnowfix/home-automation/myhome/ctl/mcp"
 	"github.com/asnowfix/home-automation/myhome/ctl/mqtt"
 	"github.com/asnowfix/home-automation/myhome/ctl/open"
 	"github.com/asnowfix/home-automation/myhome/ctl/options"
-	"github.com/asnowfix/home-automation/myhome/ctl/garden"
 	"github.com/asnowfix/home-automation/myhome/ctl/pool"
 	"github.com/asnowfix/home-automation/myhome/ctl/room"
 	"github.com/asnowfix/home-automation/myhome/ctl/sfr"
@@ -28,11 +29,11 @@ import (
 	"github.com/asnowfix/home-automation/myhome/ctl/temperature"
 	"github.com/asnowfix/home-automation/myhome/ctl/vacuum"
 	mqttclient "github.com/asnowfix/home-automation/myhome/mqtt"
-	"os"
-	"os/signal"
 	shellyPkg "github.com/asnowfix/home-automation/pkg/shelly"
 	shellymqtt "github.com/asnowfix/home-automation/pkg/shelly/mqtt"
 	"github.com/asnowfix/home-automation/pkg/shelly/types"
+	"os"
+	"os/signal"
 	"runtime/pprof"
 	"syscall"
 
@@ -78,7 +79,7 @@ var Cmd = &cobra.Command{
 			return err
 		}
 
-		shellyPkg.Init(log, mc, options.Flags.MqttTimeout, options.Flags.ShellyRateLimit)
+		shellyPkg.Init(log, mc, options.Flags.MqttTimeout, options.Flags.ShellyRateLimit, scripts.GetFS())
 
 		// Composition root: wrap ctx with the MQTT client exactly once, so
 		// everything downstream (pkg/shelly/mqtt.GetClient) can retrieve it

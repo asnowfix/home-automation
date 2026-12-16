@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/asnowfix/home-automation/internal/myhome"
+	"github.com/asnowfix/home-automation/internal/shelly/scripts"
 	"github.com/asnowfix/home-automation/pkg/shelly"
 	"github.com/asnowfix/home-automation/pkg/shelly/kvs"
 	shellyapi "github.com/asnowfix/home-automation/pkg/shelly/shelly"
@@ -26,7 +27,7 @@ import (
 func unreachableDevices(t *testing.T) *atomic.Int32 {
 	t.Helper()
 	var calls atomic.Int32
-	shelly.Init(logr.Discard(), nil, time.Second, 0)
+	shelly.Init(logr.Discard(), nil, time.Second, 0, scripts.GetFS())
 	r := shelly.GetRegistrar()
 	r.RegisterDeviceCaller(types.ChannelDefault, func(ctx context.Context, _ types.Device, mh types.MethodHandler, _ any, _ any) (any, error) {
 		calls.Add(1)

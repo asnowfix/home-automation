@@ -4,72 +4,11 @@ toolchain go1.26.12
 
 use (
 	.
-	./hlog
-	./internal/debug
-	./internal/global
-	./internal/myhome
-	./internal/myhome/blu
-	./internal/myhome/net
-	./internal/myhome/ui
-	./internal/myip
-	./internal/myzone
-	./internal/shelly/scripts
-	./internal/tools
-	./myhome/alert
-	./myhome/attendance
-	./myhome/ctl
-	./myhome/ctl/blu
-	./myhome/ctl/blu/follow
-	./myhome/ctl/db
-	./myhome/ctl/forget
-	./myhome/ctl/list
-	./myhome/ctl/mqtt
-	./myhome/ctl/open
-	./myhome/ctl/options
-	./myhome/ctl/sfr
-	./myhome/ctl/shelly
-	./myhome/ctl/shelly/follow
-	./myhome/ctl/show
-	./myhome/ctl/sswitch
-	./myhome/ctl/temperature
-	./myhome/daemon
-	./myhome/daemon/watch
-	./myhome/devices
-	./myhome/devices/impl
-	./myhome/electricity
-	./myhome/events
-	./myhome/fetchproxy
-	./myhome/homedrive
-	./myhome/ical
-	./myhome/mqtt
-	./myhome/notice
-	./myhome/notify
-	./myhome/occupancy
-	./myhome/rooms
-	./myhome/storage
-	./myhome/vacuum
-	./myhome/weather
-	./pkg/beem
-	./pkg/devices
-	./pkg/roomba
-	./pkg/sfr
 	./pkg/shelly
-	./pkg/shelly/blu
-	./pkg/shelly/ethernet
-	./pkg/shelly/gen1
-	./pkg/shelly/input
-	./pkg/shelly/kvs
-	./pkg/shelly/mqtt
-	./pkg/shelly/schedule
-	./pkg/shelly/script
-	./pkg/shelly/shelly
-	./pkg/shelly/shttp
-	./pkg/shelly/sswitch
-	./pkg/shelly/system
-	./pkg/shelly/types
-	./pkg/shelly/wifi
+	./pkg/devices
+	./pkg/sfr
+	./pkg/beem
+	./pkg/roomba
 	./pkg/tapo
 	./pkg/ubus
-	./pkg/version
-	./tools/classify-events
 )

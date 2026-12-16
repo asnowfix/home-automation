@@ -1,6 +1,0 @@
-github.com/asnowfix/home-automation/pkg/shelly/types v0.0.0-20261216064833-0ecee23e4d99 h1:OU51dwPZ0dGPmTXLwhQswXXB5zOXk9F6vMKx+GR3lKU=
-github.com/asnowfix/home-automation/pkg/shelly/types v0.0.0-20261216064833-0ecee23e4d99/go.mod h1:fAD4yM0nxNNWkP9k1urWlu39Jf+wdIr9mN9FAEIh4mY=
-github.com/go-logr/logr v1.4.4 h1:tG4xh9yMsRCAiodLVTxyrkzSZ9+o0L1Kg/+cPVcbP/8=
-github.com/go-logr/logr v1.4.4/go.mod h1:9T104GzyrTigFIr8wt5mBrctHMim0Nb2HLGrmQ40KvY=
-golang.org/x/exp v0.0.0-20261216152054-b7a3c825e62f h1:W1l8t+UAbZeRk1IneM1rdnoaOxjQyluKn0N4esjr668=
-golang.org/x/exp v0.0.0-20261216152054-b7a3c825e62f/go.mod h1:yQNWZSf4gBbOR5JnOhNe004XISHw2NlzKE9YD4krasM=

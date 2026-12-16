@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/asnowfix/home-automation/hlog"
 	"github.com/go-logr/logr"
 )
 
@@ -111,7 +110,7 @@ type Client struct {
 // NewClient returns a new Beem API client using the supplied configuration.
 // Endpoint URLs left empty in cfg are resolved to the public Beem endpoints
 // here, once, so request paths never consult mutable shared state.
-func NewClient(cfg ClientConfig) *Client {
+func NewClient(cfg ClientConfig, log logr.Logger) *Client {
 	if cfg.LoginURL == "" {
 		cfg.LoginURL = defaultLoginURL
 	}
@@ -123,7 +122,7 @@ func NewClient(cfg ClientConfig) *Client {
 	}
 	return &Client{
 		cfg: cfg,
-		log: hlog.GetLogger("pkg/beem"),
+		log: log,
 	}
 }
 

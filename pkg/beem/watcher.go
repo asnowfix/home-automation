@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/asnowfix/home-automation/hlog"
-	mqttclient "github.com/asnowfix/home-automation/myhome/mqtt"
 	"github.com/go-logr/logr"
 )
 
@@ -17,6 +15,13 @@ const (
 )
 
 // Watcher polls the Beem Energy REST API and publishes power samples to MQTT.
+// Publisher is the only part of an MQTT client the Watcher needs. It is declared
+// here, at the consumer, so this package does not import the app's MQTT package
+// and can live in its own Go module. *myhome/mqtt.Client satisfies it.
+type Publisher interface {
+	Publish(ctx context.Context, topic string, payload []byte, qos byte, retained bool, publisherName string) error
+}
+
 type Watcher struct {
 	// PowerCh delivers every successfully fetched PowerSample to callers.
 	PowerCh <-chan PowerSample
@@ -27,21 +32,21 @@ type Watcher struct {
 	OnResult func(err error)
 
 	client     *Client
-	mqttClient mqttclient.Client
+	mqttClient Publisher
 	powerCh    chan PowerSample
 	log        logr.Logger
 }
 
 // NewWatcher creates a Watcher but does not start polling yet.
 // Call Start to begin the polling loop.
-func NewWatcher(ctx context.Context, cfg ClientConfig, mqttClient mqttclient.Client) *Watcher {
+func NewWatcher(ctx context.Context, cfg ClientConfig, mqttClient Publisher, log logr.Logger) *Watcher {
 	ch := make(chan PowerSample, 16)
 	return &Watcher{
 		PowerCh:    ch,
-		client:     NewClient(cfg),
+		client:     NewClient(cfg, log),
 		mqttClient: mqttClient,
 		powerCh:    ch,
-		log:        hlog.GetLogger("pkg/beem"),
+		log:        log,
 	}
 }
 

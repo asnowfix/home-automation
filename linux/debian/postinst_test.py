@@ -79,9 +79,22 @@ def run_interactive(root, steps, timeout=20):
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
     os.close(slave)
     buf, pos, deadline = b"", 0, time.time() + timeout
+
+    def drain_echo():
+        # The tty echoes each typed answer into the pty's output queue. Nobody else reads it, and
+        # on macOS `read -s` (tcsetattr) then blocks until that queue is drained: the script hangs
+        # right after the first non-secret answer. Discard the echo as it arrives.
+        while select.select([master], [], [], 0)[0]:
+            try:
+                if not os.read(master, 4096):
+                    return
+            except OSError:
+                return
+
     try:
         for expect, answer in steps:
             while expect.encode() not in buf[pos:]:
+                drain_echo()
                 if time.time() > deadline or p.poll() is not None and not select.select([p.stdout], [], [], 0)[0]:
                     raise AssertionError("prompt %r never appeared" % expect)
                 if select.select([p.stdout], [], [], 0.2)[0]:
@@ -91,7 +104,10 @@ def run_interactive(root, steps, timeout=20):
                     buf += chunk
             pos = buf.index(expect.encode(), pos) + len(expect)
             os.write(master, (answer + "\n").encode())
-        return p.wait(timeout=timeout)
+        while p.poll() is None and time.time() < deadline:
+            drain_echo()
+            time.sleep(0.05)
+        return p.wait(timeout=1)
     finally:
         if p.poll() is None:
             p.kill()

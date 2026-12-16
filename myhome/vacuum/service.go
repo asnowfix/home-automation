@@ -125,6 +125,8 @@ type Service struct {
 
 	bridge *bridge // nil unless Config.Bridge; set once in start
 
+	nowFn func() time.Time // the agenda's clock; nil means time.Now (tests set it)
+
 	syncMu sync.Mutex // one room sync at a time
 }
 

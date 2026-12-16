@@ -176,6 +176,7 @@ func TestAllVerbsInSignatures(t *testing.T) {
 		DeviceSetRoom, DeviceListByRoom,
 		SwitchToggle, SwitchOn, SwitchOff, SwitchStatus, SwitchAll,
 		VacuumExport, VacuumImport,
+		VacuumAgendaGet, VacuumAgendaSet, VacuumAgendaSkip, VacuumAgendaEnable,
 	}
 	for _, v := range allVerbs {
 		if _, ok := signatures[v]; !ok {

@@ -453,6 +453,15 @@ err := s.db.Get(&columnExists, query)  // This will fail to properly detect
 
 **Example location**: `myhome/storage/db.go`
 
+#### Owner-configured data must travel with `ctl db export` / `import`
+
+Every table or column in `myhome.db` that holds data the owner configures (rooms, schedules, agendas,
+URLs, flags; not measured history such as events) must be carried by `myhome ctl db export` / `import`
+in the **same PR that adds it**, with a round-trip test: export, import into an empty database, same
+data. Precedents: #684 and #738 (`myhome/vacuum/dump.go`, `internal/myhome/dbdump.go`), #918 (agenda).
+State kept next to the configuration (a last-clean time, a counter) is exported too when it is cheap;
+say in the PR which columns are carried and which are not.
+
 ### Event Log
 
 #### Events DB path convention

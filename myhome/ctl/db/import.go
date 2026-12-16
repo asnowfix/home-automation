@@ -86,7 +86,7 @@ Examples:
 			fmt.Fprintf(os.Stderr, "  - %d temperature rooms\n", n.Rooms)
 			fmt.Fprintf(os.Stderr, "  - %d weekday defaults\n", n.WeekdayDefaults)
 			fmt.Fprintf(os.Stderr, "  - %d kind schedules\n", n.KindSchedules)
-			fmt.Fprintf(os.Stderr, "  - %d vacuum robots, %d vacuum regions\n", n.VacuumRobots, n.VacuumRegions)
+			fmt.Fprintf(os.Stderr, "  - %d vacuum robots, %d vacuum regions, %d vacuum agenda rooms\n", n.VacuumRobots, n.VacuumRegions, n.VacuumAgendaRooms)
 		}
 		if importErr != nil {
 			return importErr

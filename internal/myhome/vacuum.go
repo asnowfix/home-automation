@@ -235,10 +235,18 @@ type VacuumRow map[string]any
 type VacuumDump struct {
 	Robots  []VacuumRow `json:"robots,omitempty"`
 	Regions []VacuumRow `json:"regions,omitempty"`
+	// The agenda (#918): its rooms (with their last clean and last attempt),
+	// its automation flag and the per-room run history.
+	AgendaRooms    []VacuumRow `json:"agenda_rooms,omitempty"`
+	AgendaSettings []VacuumRow `json:"agenda_settings,omitempty"`
+	AgendaRuns     []VacuumRow `json:"agenda_runs,omitempty"`
 }
 
 // VacuumImportResult counts the rows vacuum.import stored.
 type VacuumImportResult struct {
-	Robots  int `json:"robots"`
-	Regions int `json:"regions"`
+	Robots         int `json:"robots"`
+	Regions        int `json:"regions"`
+	AgendaRooms    int `json:"agenda_rooms,omitempty"`
+	AgendaSettings int `json:"agenda_settings,omitempty"`
+	AgendaRuns     int `json:"agenda_runs,omitempty"`
 }

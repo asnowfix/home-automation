@@ -82,4 +82,4 @@ signatures in `methods.go` (and `methods_test.go`); handlers in `myhome/vacuum/r
 ## Open questions for the owner
 
 - Outside rooms (#770) have no flag in the data model today.
-- Include the agenda tables in `ctl db export/import` (#684)?
+- (answered 2026-12: yes) The agenda tables are carried by `ctl db export/import`: rooms with last clean and attempt, settings and run history.

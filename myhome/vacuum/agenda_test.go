@@ -3,6 +3,7 @@ package vacuum
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -483,5 +484,84 @@ func TestAgendaRPCHandlers(t *testing.T) {
 	res := call(myhome.VacuumAgendaGet, &myhome.VacuumParams{})
 	if !res.Enabled || ids(res.Rooms) != "kitchen,lounge" || res.Rooms[1].Skip != myhome.VacuumSkipSkipped {
 		t.Errorf("get = %+v", res)
+	}
+}
+
+// ctl db export / import carries the whole agenda: configuration, flag, last
+// clean, last attempt and run history (#918). The dump goes through JSON, as it
+// does between the CLI and the daemon.
+func TestAgendaExportImportRoundTrip(t *testing.T) {
+	src := newDumpStorage(t)
+	if err := src.setAgenda(blid, []agendaRoomRecord{
+		{RoomID: "kitchen", Cadence: "daily"}, {RoomID: "lounge", Cadence: "rotation"}, {RoomID: "bedroom", Cadence: "rotation"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := src.setAgendaEnabled(blid, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := src.skipAgendaRoom(blid, "bedroom", agendaNow.Add(48*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	m := 25
+	if _, err := src.markCleaned(blid, "lounge", agendaNow.Add(-72*time.Hour), &m); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := src.markAttempt(blid, "kitchen", agendaNow.Add(-time.Hour), "interrupted"); err != nil {
+		t.Fatal(err)
+	}
+
+	dump, err := src.Export()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(dump)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire myhome.VacuumDump
+	if err := json.Unmarshal(b, &wire); err != nil {
+		t.Fatal(err)
+	}
+
+	dst := newDumpStorage(t)
+	res, err := dst.Import(&wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.AgendaRooms != 3 || res.AgendaSettings != 1 || res.AgendaRuns != 1 {
+		t.Errorf("import counts = %+v", res)
+	}
+
+	want, _ := src.agendaRooms(blid)
+	got, err := dst.agendaRooms(blid)
+	if err != nil || len(got) != 3 {
+		t.Fatalf("imported rooms = %+v, %v", got, err)
+	}
+	for i := range want {
+		w, g := want[i], got[i]
+		if w.RoomID != g.RoomID || w.Position != g.Position || w.Cadence != g.Cadence || w.LastAttemptOutcome != g.LastAttemptOutcome ||
+			w.SkippedUntil.Valid != g.SkippedUntil.Valid || !w.SkippedUntil.Time.Equal(g.SkippedUntil.Time) ||
+			w.LastCleanedAt.Valid != g.LastCleanedAt.Valid || !w.LastCleanedAt.Time.Equal(g.LastCleanedAt.Time) ||
+			w.LastAttemptAt.Valid != g.LastAttemptAt.Valid || !w.LastAttemptAt.Time.Equal(g.LastAttemptAt.Time) {
+			t.Errorf("room %d: got %+v, want %+v", i, g, w)
+		}
+	}
+	if on, _ := dst.agendaEnabled(blid); !on {
+		t.Error("enabled flag lost")
+	}
+	if med, _ := dst.medianMinutes(blid, "lounge"); med != 25 {
+		t.Errorf("median after import = %d, want 25", med)
+	}
+	// Importing twice replaces, never duplicates.
+	if _, err := dst.Import(&wire); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := dst.agendaRooms(blid); len(again) != 3 {
+		t.Errorf("second import left %d rooms", len(again))
+	}
+	var runs int
+	if err := dst.db.Get(&runs, `SELECT COUNT(*) FROM vacuum_agenda_runs`); err != nil || runs != 1 {
+		t.Errorf("runs after two imports = %d, %v", runs, err)
 	}
 }

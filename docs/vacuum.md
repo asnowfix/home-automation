@@ -233,6 +233,9 @@ myhome ctl vacuum agenda enable                           # the automation is of
 - `vacuum.agenda.get` also returns each room's median cleaning time, from the room's last 9 timed
   single-room missions (kept in `vacuum_agenda_runs`, not in `events.db`, so the 90-day retention does
   not erase a rarely cleaned room).
+- `ctl db export` / `import` carries the whole agenda: the rooms (order, cadence, skip, last clean, last
+  attempt), the automation flag and the run history, so a restored daemon resumes the rotation where
+  it was.
 - For the scheduler (#919): `Service.AgendaPlan` lists the session (`InSession`, in `Order`),
   `AgendaCleaned` records a successful clean and `AgendaAttempted` records a mission that did not
   complete without touching the last clean.

@@ -13,9 +13,26 @@ var dumpTables = []struct {
 	name     string
 	order    string
 	volatile []string
+	rows     func(*myhome.VacuumDump) *[]myhome.VacuumRow
+	count    func(*myhome.VacuumImportResult) *int
 }{
-	{"vacuum_robots", "blid", []string{"updated_at"}},
-	{"vacuum_regions", "blid, pmap_id, region_id", []string{"synced_at"}},
+	{"vacuum_robots", "blid", []string{"updated_at"},
+		func(d *myhome.VacuumDump) *[]myhome.VacuumRow { return &d.Robots },
+		func(r *myhome.VacuumImportResult) *int { return &r.Robots }},
+	{"vacuum_regions", "blid, pmap_id, region_id", []string{"synced_at"},
+		func(d *myhome.VacuumDump) *[]myhome.VacuumRow { return &d.Regions },
+		func(r *myhome.VacuumImportResult) *int { return &r.Regions }},
+	// The agenda (#918): configuration, plus the last clean, last attempt and
+	// run history, which are cheap and keep the rotation where it was.
+	{"vacuum_agenda_rooms", "blid, position", nil,
+		func(d *myhome.VacuumDump) *[]myhome.VacuumRow { return &d.AgendaRooms },
+		func(r *myhome.VacuumImportResult) *int { return &r.AgendaRooms }},
+	{"vacuum_agenda_settings", "blid", nil,
+		func(d *myhome.VacuumDump) *[]myhome.VacuumRow { return &d.AgendaSettings },
+		func(r *myhome.VacuumImportResult) *int { return &r.AgendaSettings }},
+	{"vacuum_agenda_runs", "id", nil,
+		func(d *myhome.VacuumDump) *[]myhome.VacuumRow { return &d.AgendaRuns },
+		func(r *myhome.VacuumImportResult) *int { return &r.AgendaRuns }},
 }
 
 // Export returns every robot and region row, column by column. It reads
@@ -50,11 +67,7 @@ func (s *Storage) Export() (*myhome.VacuumDump, error) {
 		if err != nil {
 			return nil, err
 		}
-		if t.name == "vacuum_robots" {
-			dump.Robots = out
-		} else {
-			dump.Regions = out
-		}
+		*t.rows(dump) = out
 	}
 	return dump, nil
 }
@@ -72,10 +85,7 @@ func (s *Storage) Import(dump *myhome.VacuumDump) (*myhome.VacuumImportResult, e
 
 	res := &myhome.VacuumImportResult{}
 	for _, t := range dumpTables {
-		rows := dump.Robots
-		if t.name == "vacuum_regions" {
-			rows = dump.Regions
-		}
+		rows := *t.rows(dump)
 		if len(rows) == 0 {
 			continue
 		}
@@ -106,11 +116,7 @@ func (s *Storage) Import(dump *myhome.VacuumDump) (*myhome.VacuumImportResult, e
 			if _, err := tx.Exec(q, args...); err != nil {
 				return nil, fmt.Errorf("failed to import into %s: %w", t.name, err)
 			}
-			if t.name == "vacuum_robots" {
-				res.Robots++
-			} else {
-				res.Regions++
-			}
+			*t.count(res)++
 		}
 	}
 	return res, tx.Commit()

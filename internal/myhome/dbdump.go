@@ -60,6 +60,7 @@ type DatabaseImport struct {
 // stored. Failed counts the items an import could not store.
 type ImportCounts struct {
 	Devices, Rooms, WeekdayDefaults, KindSchedules, VacuumRobots, VacuumRegions int
+	VacuumAgendaRooms                                                           int // #918
 	Failed                                                                      int
 }
 
@@ -162,6 +163,7 @@ func (e *DatabaseExport) Count() ImportCounts {
 	}
 	if e.Vacuum != nil {
 		n.VacuumRobots, n.VacuumRegions = len(e.Vacuum.Robots), len(e.Vacuum.Regions)
+		n.VacuumAgendaRooms = len(e.Vacuum.AgendaRooms)
 	}
 	return n
 }
@@ -253,15 +255,16 @@ func ImportDatabase(ctx context.Context, c Client, in *DatabaseImport, devicesOn
 		}
 		n.KindSchedules++
 	}
-	if in.Vacuum != nil && (len(in.Vacuum.Robots) > 0 || len(in.Vacuum.Regions) > 0) {
+	if in.Vacuum != nil && (len(in.Vacuum.Robots) > 0 || len(in.Vacuum.Regions) > 0 ||
+		len(in.Vacuum.AgendaRooms) > 0 || len(in.Vacuum.AgendaSettings) > 0 || len(in.Vacuum.AgendaRuns) > 0) {
 		res, err := c.CallE(ctx, VacuumImport, in.Vacuum)
 		if err != nil {
 			if cerr := fail("Failed to import vacuum robots and regions: %v", err); cerr != nil {
 				return n, cerr
 			}
 		} else if r, ok := res.(*VacuumImportResult); ok {
-			n.VacuumRobots, n.VacuumRegions = r.Robots, r.Regions
-			fmt.Fprintf(progress, "✓ Imported %d vacuum robots, %d vacuum regions\n", r.Robots, r.Regions)
+			n.VacuumRobots, n.VacuumRegions, n.VacuumAgendaRooms = r.Robots, r.Regions, r.AgendaRooms
+			fmt.Fprintf(progress, "✓ Imported %d vacuum robots, %d vacuum regions, %d agenda rooms\n", r.Robots, r.Regions, r.AgendaRooms)
 		} else if cerr := fail("Vacuum import returned an unexpected reply %T, result unknown", res); cerr != nil {
 			return n, cerr
 		}

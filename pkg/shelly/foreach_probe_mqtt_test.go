@@ -127,7 +127,7 @@ var initRegistrarForProbeTest sync.Once
 func probeCtx(t *testing.T, b *ctxBroker) context.Context {
 	t.Helper()
 	initRegistrarForProbeTest.Do(func() {
-		Init(logr.Discard(), b, 2*time.Second, 0)
+		Init(logr.Discard(), b, 2*time.Second, 0, nil)
 	})
 	return mqtt.NewContextWithClient(context.Background(), b)
 }

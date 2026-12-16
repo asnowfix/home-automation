@@ -92,6 +92,7 @@ func (f *fakePahoClient) handler(topic string) pahomqtt.MessageHandler {
 	return f.handlers[topic]
 }
 func (f *fakePahoClient) AddRoute(string, pahomqtt.MessageHandler) {}
+func (f *fakePahoClient) DeleteRoute(string)                       {}
 func (f *fakePahoClient) OptionsReader() pahomqtt.ClientOptionsReader {
 	return pahomqtt.ClientOptionsReader{}
 }

@@ -1,5 +1,8 @@
 module github.com/asnowfix/home-automation/pkg/shelly/sswitch
 
-go 1.25.0
+go 1.26.0
 
-require github.com/go-logr/logr v1.4.3
+require (
+	github.com/asnowfix/home-automation/pkg/shelly/types v0.0.0-20261216064833-0ecee23e4d99
+	github.com/go-logr/logr v1.4.4
+)

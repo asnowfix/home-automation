@@ -24,8 +24,6 @@ export GOTOOLCHAIN=go1.26.12
 GOOS := $(shell go env GOOS)
 GOARCH := $(shell go env GOARCH)
 
-mods = $(patsubst %/,%,$(wildcard */go.mod) $(wildcard */*/go.mod) $(wildcard */*/*/go.mod) $(wildcard */*/*/*/go.mod))
-
 default: help
 
 help:
@@ -91,13 +89,14 @@ else
 	$(error unsupported $(@) for OS:$(OS))
 endif
 
+# Upgrade every third-party dependency in every module of go.work, each built standalone
+# (GOWORK=off). Written in Go so it needs nothing beyond the toolchain.
 tidy:
-	$(GO) get -u ./...
-	$(GO) mod tidy
-	$(foreach m,$(mods),$(GO) work use $(dir $(m)) &&) echo
-	$(foreach m,$(mods),(cd $(call folder,$(dir $(m))) && $(GO) list -m -u all) &&) echo
-	$(foreach m,$(mods),(cd $(call folder,$(dir $(m))) && $(GO) get -u ./...) &&) echo
-	$(foreach m,$(mods),(cd $(call folder,$(dir $(m))) && $(GO) mod tidy) &&) echo
+	$(GO) run ./tools/modules tidy
+
+# check-boundaries fails if a library module imports the root module (#359).
+check-boundaries:
+	$(GO) run ./tools/modules check
 
 release:
 	goreleaser build --snapshot --clean --single-target
@@ -237,6 +236,7 @@ TESTPARALLEL ?= 32
 test: build
 	bash linux/systemd/update_test.sh
 	python3 -I linux/debian/postinst_test.py
+	$(GO) run ./tools/modules check
 	$(GO) test $(TESTFLAGS) -parallel=$(TESTPARALLEL) -timeout=$(TESTTIMEOUT) ./...
 	@rc=0; for dir in $$(awk '/\t\.\//{sub(/\t\.\//, ""); print}' go.work); do \
 	  if find $$dir \( -mindepth 1 -type d -exec test -f "{}/go.mod" \; -prune \) \
@@ -295,11 +295,6 @@ build: generate
 	$(MAKE) -C myhome $(@)
 
 generate:
-	$(GO) generate ./internal/myhome/ui/...
-	$(GO) generate ./myhome/ctl/pool
-	$(GO) generate ./myhome/ctl/garden
-	$(GO) generate ./internal/myhome/shelly/script
-	$(GO) generate ./internal/shelly/scripts/jstarget
 	$(GO) generate ./...
 
 # Build Debian package for current OS/ARCH (Linux only)

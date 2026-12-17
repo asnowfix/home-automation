@@ -9,7 +9,6 @@ import (
 	"os"
 	"sort"
 	"time"
-	_ "github.com/asnowfix/home-automation/internal/myhome/net"
 	"net"
 	"github.com/asnowfix/home-automation/pkg/devices"
 	"github.com/asnowfix/home-automation/pkg/shelly/mqtt"

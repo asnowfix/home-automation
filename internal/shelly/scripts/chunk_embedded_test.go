@@ -1,8 +1,9 @@
-package script_test
+package scripts_test
 
-// This file lives in an external test package (script_test, not script) so
-// it can import internal/shelly/scripts without creating an import cycle:
-// internal/shelly/scripts already imports pkg/shelly/script.
+// This file lives in an external test package (scripts_test, not scripts) because
+// it imports pkg/shelly/script, which internal/shelly/scripts itself imports. It
+// used to sit in pkg/shelly/script; it moved here so that library module no longer
+// imports the app module (#359).
 
 import (
 	"io/fs"

@@ -3,6 +3,7 @@ package script
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"github.com/asnowfix/home-automation/pkg/shelly/types"
 	"io/fs"
@@ -15,6 +16,10 @@ import (
 
 var scripts fs.FS
 
+// errNoScripts is returned when a script is requested by name but the caller of
+// Init supplied no embedded scripts filesystem (a library user, not myhome).
+var errNoScripts = errors.New("no embedded scripts filesystem was given to script.Init")
+
 // Package logger is declared in ops.go
 
 // setFS sets the filesystem to use for reading script files
@@ -24,10 +29,16 @@ func setFS(scriptsFS fs.FS) {
 
 // ReadEmbeddedFile reads an embedded script file by name
 func ReadEmbeddedFile(name string) ([]byte, error) {
+	if scripts == nil {
+		return nil, errNoScripts
+	}
 	return fs.ReadFile(scripts, name)
 }
 
 func ListAvailable() ([]string, error) {
+	if scripts == nil {
+		return nil, errNoScripts
+	}
 	dir, err := fs.ReadDir(scripts, ".")
 	if err != nil {
 		log.Error(err, "Unable to list embedded scripts")
@@ -355,6 +366,9 @@ func Upload(ctx context.Context, via types.Channel, device types.Device, name st
 	var err error
 
 	if len(code) == 0 {
+		if scripts == nil {
+			return 0, errNoScripts
+		}
 		code, err = fs.ReadFile(scripts, name)
 		if err != nil {
 			log.Error(err, "Unknown script", "name", name, "device", device.Name())

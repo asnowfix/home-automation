@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"github.com/asnowfix/home-automation/internal/shelly/scripts"
 	"context"
 	"fmt"
 	"net/http"
@@ -235,7 +236,7 @@ func (d *daemon) Run() error {
 	// ctx instead of a process-global. See pkg/shelly/mqtt/client.go.
 	d.ctx = shellymqtt.NewContextWithClient(d.ctx, mc)
 
-	shelly.Init(log, mc, options.Flags.MqttTimeout, options.Flags.ShellyRateLimit)
+	shelly.Init(log, mc, options.Flags.MqttTimeout, options.Flags.ShellyRateLimit, scripts.GetFS())
 
 	// Start the main HTTP server (as a Mux), given to every other servers started below
 	// mux := http.NewServeMux()
@@ -316,7 +317,7 @@ func (d *daemon) Run() error {
 			Password:     options.Flags.BeemPassword,
 			PollInterval: options.Flags.BeemPollInterval,
 		}
-		beemWatcher = beem.NewWatcher(d.ctx, beemCfg, mc)
+		beemWatcher = beem.NewWatcher(d.ctx, beemCfg, mc, log.WithName("beem"))
 		beemWatcher.OnResult = func(err error) { accountsRegistry.Report("beem", err) }
 		if err := beemWatcher.Start(d.ctx); err != nil {
 			log.Error(err, "Failed to start Beem watcher")

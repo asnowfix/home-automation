@@ -24,10 +24,6 @@ export GOTOOLCHAIN=go1.26.12
 GOOS := $(shell go env GOOS)
 GOARCH := $(shell go env GOARCH)
 
-# The modules are listed once, in go.work: the root module plus the libraries that must
-# not depend on it (see docs/359-module-collapse-plan.md).
-mods = $(shell awk '/^\t/{sub(/^\t(\.\/)?/, ""); print}' go.work)
-
 default: help
 
 help:
@@ -93,22 +89,14 @@ else
 	$(error unsupported $(@) for OS:$(OS))
 endif
 
-# Upgrade every third-party dependency in every module. GOWORK=off makes each module
-# resolve its sibling libraries through its own replace directives, as a standalone
-# build does. The repo's own modules are left out of `go get -u`, which would otherwise
-# rewrite their placeholder versions to pseudo-versions.
+# Upgrade every third-party dependency in every module of go.work, each built standalone
+# (GOWORK=off). Written in Go so it needs nothing beyond the toolchain.
 tidy:
-	@for m in $(mods); do \
-	  echo "== $$m"; \
-	  (cd $$m && \
-	   deps=$$(GOWORK=off $(GO) list -m -f '{{if and (not .Main) (not .Indirect)}}{{.Path}}{{end}}' all | grep -v '^github.com/asnowfix/home-automation' || true) && \
-	   { [ -z "$$deps" ] || GOWORK=off $(GO) get -u $$deps; } && \
-	   GOWORK=off $(GO) mod tidy) || exit 1; \
-	done
+	$(GO) run ./tools/modules tidy
 
 # check-boundaries fails if a library module imports the root module (#359).
 check-boundaries:
-	python3 -I tools/check_boundaries.py
+	$(GO) run ./tools/modules check
 
 release:
 	goreleaser build --snapshot --clean --single-target
@@ -248,7 +236,7 @@ TESTPARALLEL ?= 32
 test: build
 	bash linux/systemd/update_test.sh
 	python3 -I linux/debian/postinst_test.py
-	python3 -I tools/check_boundaries.py
+	$(GO) run ./tools/modules check
 	$(GO) test $(TESTFLAGS) -parallel=$(TESTPARALLEL) -timeout=$(TESTTIMEOUT) ./...
 	@rc=0; for dir in $$(awk '/\t\.\//{sub(/\t\.\//, ""); print}' go.work); do \
 	  if find $$dir \( -mindepth 1 -type d -exec test -f "{}/go.mod" \; -prune \) \

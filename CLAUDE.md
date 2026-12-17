@@ -147,7 +147,7 @@ When asked to run `myhome <args>`, use `go run ./myhome <args>` — do not rely 
 `go.work` lists 8 modules, all tested by `make test`: the **root** module (the app: `myhome/`, `internal/`, `hlog`, `pkg/version`, `tools/`) and the libraries that must not depend on it, each usable on its own: `pkg/shelly`, `pkg/devices`, `pkg/sfr`, `pkg/beem`, `pkg/roomba`, `pkg/tapo`, `pkg/ubus`.
 
 - **Do not add a `go.mod`** for app code or a new tool: a new package under the root module needs nothing. A new `pkg/<name>` library gets its own module only if it must not import the app: add it to `go.work`, to the `replace` directives of every module that imports it, and to `.github/dependabot.yml`.
-- **A library module never imports the root module** (not `hlog`, `internal/...`, `myhome/...`, `pkg/version`): take a `logr.Logger`, an `fs.FS` or a small interface from the caller instead. `make check-boundaries` (also run by `make test` and CI) fails otherwise.
+- **A library module never imports the root module** (not `hlog`, `internal/...`, `myhome/...`, `pkg/version`): take a `logr.Logger`, an `fs.FS` or a small interface from the caller instead. `make check-boundaries` (`go run ./tools/modules check`) (also run by `make test` and CI) fails otherwise.
 - Libraries reach each other through `replace` directives in their `go.mod` (`=> ../devices`), so `GOWORK=off go build ./...` and `go mod tidy` work in every module. `make tidy` upgrades all of them.
 - Plan and rationale: `docs/359-module-collapse-plan.md`.
 

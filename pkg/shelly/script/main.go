@@ -3,6 +3,7 @@ package script
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"github.com/asnowfix/home-automation/pkg/shelly/types"
 	"io/fs"
@@ -15,6 +16,10 @@ import (
 
 var scripts fs.FS
 
+// errNoScripts is returned when a script is requested by name but the caller of
+// Init supplied no embedded scripts filesystem (a library user, not myhome).
+var errNoScripts = errors.New("no embedded scripts filesystem was given to script.Init")
+
 // Package logger is declared in ops.go
 
 // setFS sets the filesystem to use for reading script files
@@ -24,10 +29,16 @@ func setFS(scriptsFS fs.FS) {
 
 // ReadEmbeddedFile reads an embedded script file by name
 func ReadEmbeddedFile(name string) ([]byte, error) {
+	if scripts == nil {
+		return nil, errNoScripts
+	}
 	return fs.ReadFile(scripts, name)
 }
 
 func ListAvailable() ([]string, error) {
+	if scripts == nil {
+		return nil, errNoScripts
+	}
 	dir, err := fs.ReadDir(scripts, ".")
 	if err != nil {
 		log.Error(err, "Unable to list embedded scripts")
@@ -355,6 +366,9 @@ func Upload(ctx context.Context, via types.Channel, device types.Device, name st
 	var err error
 
 	if len(code) == 0 {
+		if scripts == nil {
+			return 0, errNoScripts
+		}
 		code, err = fs.ReadFile(scripts, name)
 		if err != nil {
 			log.Error(err, "Unknown script", "name", name, "device", device.Name())
@@ -373,23 +387,31 @@ func Upload(ctx context.Context, via types.Channel, device types.Device, name st
 	return id, nil
 }
 
+// PrepareCode returns the exact bytes doUpload sends to the device for src:
+// src as is when minify is false, otherwise minified with template literals
+// downgraded. It is the single definition of that transformation, so callers
+// that must predict what is installed (the version-marker backfill, #897)
+// cannot drift from the uploader.
+func PrepareCode(src []byte, minify bool) ([]byte, error) {
+	if !minify {
+		return src, nil
+	}
+	origLen := len(src)
+	minified, err := minifyJS(src)
+	if err != nil {
+		return nil, err
+	}
+	out := downgradeTemplates(minified)
+	log.Info("Prepared script", "from", origLen, "minified", len(minified), "to", len(out))
+	return out, nil
+}
+
 func doUpload(ctx context.Context, via types.Channel, device types.Device, name string, buf []byte, minify bool) (uint32, error) {
 	// Minify before splitting and uploading (only if requested)
-	if minify {
-		origLen := len(buf)
-		if minified, err := minifyJS(buf); err != nil {
-			log.Error(err, "Minify failed", "name", name)
-			return 0, err
-		} else {
-			buf = minified
-			log.Info("Minified script", "name", name, "from", origLen, "to", len(buf))
-			// Downgrade ES6 template literals without interpolations to plain strings
-			before := len(buf)
-			buf = downgradeTemplates(buf)
-			if len(buf) != before {
-				log.Info("Downgraded template literals in minified script", "name", name)
-			}
-		}
+	buf, err := PrepareCode(buf, minify)
+	if err != nil {
+		log.Error(err, "Minify failed", "name", name)
+		return 0, err
 	}
 
 	// Reject before any RPC is attempted: the device will refuse a script

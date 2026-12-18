@@ -1,6 +1,7 @@
 package scripts
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -28,13 +29,27 @@ const poolPumpScriptPath = "pool-pump.js"
 // interval, or "null" when none is open.
 const runStartStorageKey = "run-start"
 
+// bootDailyCheckTimer is pool-pump.js's delayed boot daily check (#931).
+const bootDailyCheckTimer = "Timer.set(90000, false, queueBootDailyCheck)"
+
+// readPoolPumpScript returns pool-pump.js with the boot daily check delay
+// shortened, so tests do not wait 90s for it.
 func readPoolPumpScript(t *testing.T) []byte {
+	t.Helper()
+	return readPoolPumpScriptWithBootDelay(t, 200)
+}
+
+func readPoolPumpScriptWithBootDelay(t *testing.T, delayMs int) []byte {
 	t.Helper()
 	buf, err := os.ReadFile(poolPumpScriptPath)
 	if err != nil {
 		t.Fatalf("failed to read pool-pump.js: %v", err)
 	}
-	return buf
+	if n := bytes.Count(buf, []byte(bootDailyCheckTimer)); n != 1 {
+		t.Fatalf("found %d occurrences of %q in pool-pump.js, want 1", n, bootDailyCheckTimer)
+	}
+	return bytes.Replace(buf, []byte(bootDailyCheckTimer),
+		[]byte(fmt.Sprintf("Timer.set(%d, false, queueBootDailyCheck)", delayMs)), 1)
 }
 
 func controllerKVS() map[string]interface{} {
@@ -229,6 +244,7 @@ func pro1Schedules() []map[string]interface{} {
 }
 
 func TestPoolPump_InitVerifiesSchedules(t *testing.T) {
+	t.Parallel()
 	buf := readPoolPumpScript(t)
 
 	mc := mqtt.NewMockClient()
@@ -316,6 +332,7 @@ func poolPumpSchedulesWrapped() []map[string]interface{} {
 // to recognize the wrapped jobs, so this fails by timeout if the substring
 // match in verifySchedules() regresses back to the old prefix-equality check.
 func TestPoolPump_InitVerifiesWrappedSchedules(t *testing.T) {
+	t.Parallel()
 	buf := readPoolPumpScript(t)
 
 	mc := mqtt.NewMockClient()
@@ -363,6 +380,7 @@ func TestPoolPump_InitVerifiesWrappedSchedules(t *testing.T) {
 // device does — from a run window that contains "now" — and asserts the same
 // protect/restore behaviour against it.
 func TestPoolPump_WaterSupplyRestoresSpeed(t *testing.T) {
+	t.Parallel()
 	buf := readPoolPumpScript(t)
 
 	mc := mqtt.NewMockClient()
@@ -490,6 +508,7 @@ func TestPoolPump_WaterSupplyRestoresSpeed(t *testing.T) {
 // emulator's "http.get" async like Timer.set/MQTT.subscribe already are --
 // see that file's "http.get" method for the full writeup and reproduction.
 func TestPoolPump_ButtonCyclesPro3(t *testing.T) {
+	t.Parallel()
 	buf := readPoolPumpScript(t)
 
 	mc := mqtt.NewMockClient()
@@ -583,6 +602,7 @@ func TestPoolPump_ButtonCyclesPro3(t *testing.T) {
 // TestPoolPump_Pro1ToggleAndWaterSupply verifies Pro1 behaviour:
 // init, button toggle on/off, and water supply protection with restore.
 func TestPoolPump_Pro1ToggleAndWaterSupply(t *testing.T) {
+	t.Parallel()
 	buf := readPoolPumpScript(t)
 
 	mc := mqtt.NewMockClient()
@@ -753,6 +773,7 @@ func assertSwitchOutput(t *testing.T, deviceState *script.DeviceState, want bool
 // observed input (true = protected) — not the first (false = clear), and
 // not some interleaved mix of the two.
 func TestPoolPump_WaterSupplyFlapFalseThenTrue(t *testing.T) {
+	t.Parallel()
 	buf := readPoolPumpScript(t)
 
 	mc := mqtt.NewMockClient()
@@ -842,6 +863,7 @@ func TestPoolPump_WaterSupplyFlapFalseThenTrue(t *testing.T) {
 // completes) and asserts the pump ends restored, matching the LAST observed
 // input (false = clear) — not the first (true = protected).
 func TestPoolPump_WaterSupplyFlapTrueThenFalse(t *testing.T) {
+	t.Parallel()
 	buf := readPoolPumpScript(t)
 
 	mc := mqtt.NewMockClient()
@@ -923,7 +945,7 @@ func settlePoolPumpTaskQueue(t *testing.T) {
 // === Runtime/turnover tracking (#402) ===
 //
 // controllerKVS() sets preferred speed "eco" and doesn't override
-// pool-volume/max-flow-rate/max-rpm/eco-rpm, so pool-pump.js's CONFIG_SCHEMA
+// pool-volume/max-flow-rate/max-rpm/eco-rpm, so pool-pump.js's CONFIG
 // defaults apply: maxFlowRate=31, maxRpm=2900, ecoRpm=2000, poolVolume=46.
 // These mirror computeFlowRate()/computeTurnoverToday() in pool-pump.js so
 // tests can independently recompute the expected persisted values.
@@ -993,6 +1015,7 @@ func parseKVSFloat(t *testing.T, deviceState *script.DeviceState, key string) fl
 // stand-in start/stop trigger; both paths go through the same
 // activateOutput() hook being tested.)
 func TestPoolPump_RuntimeAccounting_TracksElapsedRunAndTurnover(t *testing.T) {
+	t.Parallel()
 	buf := readPoolPumpScript(t)
 
 	mc := mqtt.NewMockClient()
@@ -1175,6 +1198,7 @@ func localDayNumber(epochSec int64) int64 {
 // proving the round trip is intact end to end, and that a same-day restart
 // carries the count forward instead of resetting it.
 func TestPoolPump_RuntimeAccounting_ContinuesAfterReboot(t *testing.T) {
+	t.Parallel()
 	buf := readPoolPumpScript(t)
 
 	mc := mqtt.NewMockClient()
@@ -1269,6 +1293,7 @@ func TestPoolPump_RuntimeAccounting_ContinuesAfterReboot(t *testing.T) {
 // Script.storage["runtime"].sec across the reconciliation, not a specific
 // positive amount.
 func TestPoolPump_MissedStopReconciledAtNextBoot(t *testing.T) {
+	t.Parallel()
 	buf := readPoolPumpScript(t)
 
 	mc := mqtt.NewMockClient()
@@ -1345,6 +1370,7 @@ func TestPoolPump_MissedStopReconciledAtNextBoot(t *testing.T) {
 // forward goja's Date() past a real midnight. Phase 2 must reset the count
 // to 0 rather than carrying yesterday's total into today.
 func TestPoolPump_RuntimeAccounting_PreviousDayRestartResets(t *testing.T) {
+	t.Parallel()
 	buf := readPoolPumpScript(t)
 
 	mc := mqtt.NewMockClient()
@@ -1404,6 +1430,7 @@ func TestPoolPump_RuntimeAccounting_PreviousDayRestartResets(t *testing.T) {
 // goja.SetMaxCallStackSize; until that lands, hardware verification is the
 // only thing that can actually catch a reintroduced version of this bug.
 func TestPoolPump_RuntimeAccounting_PreviousDayRestartWithLoggingCompletesInit(t *testing.T) {
+	t.Parallel()
 	buf := readPoolPumpScript(t)
 
 	mc := mqtt.NewMockClient()
@@ -1462,6 +1489,7 @@ func TestPoolPump_RuntimeAccounting_PreviousDayRestartWithLoggingCompletesInit(t
 // stack-depth defect itself (goja does not model call-stack depth, #496) —
 // it only proves the persisted-figure semantics.
 func TestPoolPump_RuntimeAccounting_RolloverPersistsDiscardedFigure(t *testing.T) {
+	t.Parallel()
 	buf := readPoolPumpScript(t)
 
 	mc := mqtt.NewMockClient()
@@ -1519,6 +1547,7 @@ func TestPoolPump_RuntimeAccounting_RolloverPersistsDiscardedFigure(t *testing.T
 // baseline instead of resetting to 0, exercising the async loadValueAsync/
 // loadRuntimeStateFromKVS path that loadStorageObject() alone cannot reach.
 func TestPoolPump_RuntimeAccounting_CorruptStorageFallsBackToKVS(t *testing.T) {
+	t.Parallel()
 	buf := readPoolPumpScript(t)
 
 	mc := mqtt.NewMockClient()
@@ -1597,6 +1626,7 @@ func TestPoolPump_RuntimeAccounting_CorruptStorageFallsBackToKVS(t *testing.T) {
 // non-null without a real device restart in between (which always goes
 // through this same boot-time reset path).
 func TestPoolPump_RuntimeAccounting_LegacyMigrationDiscardsStaleDate(t *testing.T) {
+	t.Parallel()
 	buf := readPoolPumpScript(t)
 
 	mc := mqtt.NewMockClient()
@@ -1641,6 +1671,7 @@ func TestPoolPump_RuntimeAccounting_LegacyMigrationDiscardsStaleDate(t *testing.
 // rather than drifting toward whatever moment each checkpoint happened to
 // run at.
 func TestPoolPump_RuntimeAccounting_AnchorDoesNotDriftAcrossCheckpoints(t *testing.T) {
+	t.Parallel()
 	buf := readPoolPumpScript(t)
 
 	mc := mqtt.NewMockClient()
@@ -1706,6 +1737,7 @@ func TestPoolPump_RuntimeAccounting_AnchorDoesNotDriftAcrossCheckpoints(t *testi
 // the pump for real -- exercising the actual, production stopRuntimeAccounting()
 // -> persistRuntimeState() call chain, not a Go-side Storage overwrite.
 func TestPoolPump_RuntimeAccounting_StopRightAfterMidnightDoesNotCreditWholeRun(t *testing.T) {
+	t.Parallel()
 	buf := readPoolPumpScript(t)
 
 	mc := mqtt.NewMockClient()
@@ -1797,21 +1829,163 @@ func solarPayload(availableW float64, tsUnixSec int64) []byte {
 	return data
 }
 
+// offlineForecastURL returns a forecast URL served by a local httptest server
+// that answers `{}`. onForecast() rejects that body ("Invalid forecast
+// structure"), so decideModeFromForecast() returns before touching the mode or
+// the schedules. Without it, handleDailyCheck() at the end of init fetches the
+// real api.open-meteo.com (the emulator makes the call for real) and the
+// outcome depends on live weather and on whether the network answers in time
+// (#815, #671): a cold forecast flips the script to winter, a hot one rewrites
+// the window around the real clock, and a slow or failed one leaves the
+// window unknown so a solar release can never stop the pump.
+func offlineForecastURL(t *testing.T) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL + "?daily=sunrise,sunset"
+}
+
+// solarSummerStorage boots the script in summer mode. #621: solar only starts
+// the pump in summer; an empty Storage boots in winter (the script's default),
+// where solar must stay silent -- so every test that expects a solar start
+// seeds the mode explicitly. The forecast is pinned offline (see
+// offlineForecastURL) so the seeded mode is the mode for the whole test.
+func solarSummerStorage(t *testing.T) map[string]interface{} {
+	t.Helper()
+	return map[string]interface{}{
+		"schedule-mode": "summer",
+		"forecast-url":  offlineForecastURL(t),
+	}
+}
+
+// solarSummerSchedules is a summer job set whose run window (now+11h to
+// now+12h) never contains the present moment, wall clock notwithstanding.
+// A solar release must stop the pump, which only holds while the scheduled
+// window says "off"; with poolPumpSchedules() the window was symbolic
+// (@sunrise/@sunset, unknown, so desiredOutput() has no opinion) or, once the
+// real forecast flipped the mode, the 23:15-00:15 night window -- inside which
+// the stop never happens (#815, #671).
+//
+// The night pair is moved to the same instants and left enabled, so a test
+// that flips the mode to winter (TestPoolPump_SolarRunStopsWhenModeTurnsWinter)
+// also finds a known winter window that excludes now, instead of the fixed
+// 23:15-00:15 one.
+func solarSummerSchedules() []map[string]interface{} {
+	now := time.Now()
+	start, stop := now.Add(11*time.Hour), now.Add(12*time.Hour)
+	jobs := poolPumpSummerSchedules(start, stop)
+	jobs[3]["enable"], jobs[3]["timespec"] = true, poolPumpTimespec(start.Hour(), start.Minute())
+	jobs[4]["enable"], jobs[4]["timespec"] = true, poolPumpTimespec(stop.Hour(), stop.Minute())
+	return jobs
+}
+
+// TestPoolPump_SolarNeverStartsPumpInWinter is the #621 regression: in winter
+// mode (here the default, empty Storage) fresh solar surplus far above the
+// start threshold, with a zero start delay, must NOT start the pump -- the
+// pump runs only on the night window. Same sequence as
+// TestPoolPump_SolarStartsAndStopsPump, which boots in summer and does start.
+func TestPoolPump_SolarNeverStartsPumpInWinter(t *testing.T) {
+	t.Parallel()
+	buf := readPoolPumpScript(t)
+	mc := mqtt.NewMockClient()
+	deviceState := &script.DeviceState{
+		KVS:             solarKVS(nil),
+		Storage:         map[string]interface{}{"forecast-url": offlineForecastURL(t)}, // no saved mode -> winter
+		ComponentStatus: pro3ComponentStatus(),
+		Schedules:       poolPumpSchedules(),
+	}
+	ctx, cancel := poolPumpRunContext(t, mc)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- script.RunWithDeviceState(ctx, "pool-pump.js", buf, false, deviceState)
+	}()
+	if !waitPoolPumpInit(t, deviceState) {
+		cancel()
+		<-done
+		t.Fatalf("init timeout")
+	}
+	if err := mc.Publish(ctx, "myhome/energy/solar/available", solarPayload(600, time.Now().Unix()), 0, true, "test"); err != nil {
+		t.Fatalf("publish failed: %v", err)
+	}
+	// Give checkSolarHysteresis (synchronous on receipt) and a few task-queue
+	// ticks time to act; the 30s SOLAR.tickTimer period is not waited out.
+	time.Sleep(2 * time.Second)
+	cancel()
+	<-done
+	if v := kvsValue(deviceState, "script/pool-pump/active-output"); v != "-1" {
+		t.Fatalf("winter mode: solar must not start the pump, got active-output=%v", v)
+	}
+	if reason, ok := lastEventReason(t, deviceState, "pool.pump_start"); ok {
+		t.Fatalf("winter mode: unexpected pool.pump_start (reason=%d)", reason)
+	}
+}
+
+// TestPoolPump_SolarRunStopsWhenModeTurnsWinter covers the latched case of
+// #621: a solar run in progress (summer) must not stay latched if the mode
+// becomes winter -- the next evaluation drops F_SOLAR_WANT and the pump stops
+// even though solar is still far above the start threshold. The mode flip is
+// injected via ScheduleEvalInjector (as the day-rollover test does for runtime
+// state); the next solar message stands in for the 30s SOLAR.tickTimer.
+func TestPoolPump_SolarRunStopsWhenModeTurnsWinter(t *testing.T) {
+	t.Parallel()
+	buf := readPoolPumpScript(t)
+	mc := mqtt.NewMockClient()
+	evalCh := make(chan []byte, 4)
+	deviceState := &script.DeviceState{
+		KVS:                  solarKVS(nil),
+		Storage:              solarSummerStorage(t),
+		ComponentStatus:      pro3ComponentStatus(),
+		Schedules:            solarSummerSchedules(),
+		ScheduleEvalInjector: evalCh,
+	}
+	stop := runPoolPumpPhase(t, buf, deviceState, mc)
+	defer stop()
+
+	publish := func() {
+		if err := mc.Publish(context.Background(), "myhome/energy/solar/available", solarPayload(600, time.Now().Unix()), 0, true, "test"); err != nil {
+			t.Fatalf("publish failed: %v", err)
+		}
+	}
+	publish()
+	if !waitFor(eventTimeout, 50*time.Millisecond, func() bool {
+		v, ok := deviceState.KVSValue("script/pool-pump/active-output")
+		return ok && v == "0"
+	}) {
+		t.Fatalf("setup: summer solar start expected, got active-output=%v", kvsValue(deviceState, "script/pool-pump/active-output"))
+	}
+	if err := evalPoolPumpSchedule(deviceState, "STATE.scheduleMode = 'winter';"); err != nil {
+		t.Fatalf("failed to inject winter mode: %v", err)
+	}
+	time.Sleep(200 * time.Millisecond) // let the injected eval land
+	publish()
+	if !waitFor(eventTimeout, 50*time.Millisecond, func() bool {
+		v, ok := deviceState.KVSValue("script/pool-pump/active-output")
+		return ok && v == "-1"
+	}) {
+		t.Fatalf("solar run must stop once mode is winter, got active-output=%v", kvsValue(deviceState, "script/pool-pump/active-output"))
+	}
+}
+
 // TestPoolPump_SolarStartsAndStopsPump verifies the core hysteresis: a fresh,
 // above-threshold sample starts the pump (via doStart, so the fuse/
 // isMyTurnToRun/water-supply checks all still apply), and a subsequent fresh,
 // below-threshold sample stops it again. Zero start/stop delays (solarKVS)
 // mean both transitions should happen essentially immediately.
 func TestPoolPump_SolarStartsAndStopsPump(t *testing.T) {
+	t.Parallel()
 	buf := readPoolPumpScript(t)
 
 	mc := mqtt.NewMockClient()
 
 	deviceState := &script.DeviceState{
 		KVS:             solarKVS(nil),
-		Storage:         make(map[string]interface{}),
+		Storage:         solarSummerStorage(t),
 		ComponentStatus: pro3ComponentStatus(),
-		Schedules:       poolPumpSchedules(),
+		Schedules:       solarSummerSchedules(),
 	}
 
 	ctx, cancel := poolPumpRunContext(t, mc)
@@ -1897,15 +2071,16 @@ func TestPoolPump_SolarStartsAndStopsPump(t *testing.T) {
 // mislabelled "override" by a relabelling rule that cannot tell an echo of
 // its own actuation from a genuine out-of-band change.
 func TestPoolPump_SolarStartAndStopSurvivesOwnEcho(t *testing.T) {
+	t.Parallel()
 	buf := readPoolPumpScript(t)
 	mc := mqtt.NewMockClient()
 	injector := make(chan []byte, 4)
 
 	deviceState := &script.DeviceState{
 		KVS:             solarKVS(nil),
-		Storage:         make(map[string]interface{}),
+		Storage:         solarSummerStorage(t),
 		ComponentStatus: pro3ComponentStatus(),
-		Schedules:       poolPumpSchedules(),
+		Schedules:       solarSummerSchedules(),
 		EventInjector:   injector,
 	}
 
@@ -1972,6 +2147,7 @@ func TestPoolPump_SolarStartAndStopSurvivesOwnEcho(t *testing.T) {
 // overridden to a tiny value so the ceiling is reachable by a modest
 // pre-seeded runtime-sec without waiting out the default target in real time.
 func TestPoolPump_SolarRespectsHardCeiling(t *testing.T) {
+	t.Parallel()
 	buf := readPoolPumpScript(t)
 
 	mc := mqtt.NewMockClient()
@@ -1982,8 +2158,9 @@ func TestPoolPump_SolarRespectsHardCeiling(t *testing.T) {
 	deviceState := &script.DeviceState{
 		KVS: kvs,
 		Storage: map[string]interface{}{
-			"runtime-sec":  "3600", // 1h — comfortably exceeds the ~7.7s ceiling above
-			"runtime-date": dateString(time.Now()),
+			"schedule-mode": "summer",
+			"runtime-sec":   "3600", // 1h — comfortably exceeds the ~7.7s ceiling above
+			"runtime-date":  dateString(time.Now()),
 		},
 		ComponentStatus: pro3ComponentStatus(), // pump off at boot
 		Schedules:       poolPumpSchedules(),
@@ -2038,6 +2215,7 @@ func TestPoolPump_SolarRespectsHardCeiling(t *testing.T) {
 // on release) are not included here -- they need their own hold/release
 // sequencing and are left to #527 itself.
 func TestPoolPump_WaterSupplyOverridesSolar(t *testing.T) {
+	t.Parallel()
 	buf := readPoolPumpScript(t)
 
 	mc := mqtt.NewMockClient()
@@ -2050,9 +2228,9 @@ func TestPoolPump_WaterSupplyOverridesSolar(t *testing.T) {
 
 	deviceState := &script.DeviceState{
 		KVS:             kvs,
-		Storage:         make(map[string]interface{}),
+		Storage:         solarSummerStorage(t),
 		ComponentStatus: cs,
-		Schedules:       poolPumpSchedules(),
+		Schedules:       solarSummerSchedules(),
 	}
 
 	ctx, cancel := poolPumpRunContext(t, mc)
@@ -2119,6 +2297,7 @@ func TestPoolPump_WaterSupplyOverridesSolar(t *testing.T) {
 // -- and would therefore mask a regression in the *other* reset path this
 // test targets: solarHardCeilingReached()'s own ensureRuntimeDay() call).
 func TestPoolPump_SolarHardCeiling_DayRolloverUnblocksWithoutRestart(t *testing.T) {
+	t.Parallel()
 	buf := readPoolPumpScript(t)
 
 	mc := mqtt.NewMockClient()
@@ -2130,7 +2309,7 @@ func TestPoolPump_SolarHardCeiling_DayRolloverUnblocksWithoutRestart(t *testing.
 	evalCh := make(chan []byte, 4)
 	deviceState := &script.DeviceState{
 		KVS:                  kvs,
-		Storage:              make(map[string]interface{}),
+		Storage:              solarSummerStorage(t),
 		ComponentStatus:      pro3ComponentStatus(), // pump off at boot
 		Schedules:            nil,                   // #502: the mezzanine case -- no pool schedules at all
 		ScheduleEvalInjector: evalCh,
@@ -2198,6 +2377,7 @@ func TestPoolPump_SolarHardCeiling_DayRolloverUnblocksWithoutRestart(t *testing.
 // as today" — both go through doStart()/activateOutput(), unaffected by
 // checkSolarHysteresis's early-return-on-stale/absent path.
 func TestPoolPump_SolarStaleFallsBackToSchedule(t *testing.T) {
+	t.Parallel()
 	buf := readPoolPumpScript(t)
 
 	mc := mqtt.NewMockClient()
@@ -2206,9 +2386,9 @@ func TestPoolPump_SolarStaleFallsBackToSchedule(t *testing.T) {
 
 	deviceState := &script.DeviceState{
 		KVS:             solarKVS(nil),
-		Storage:         make(map[string]interface{}),
+		Storage:         solarSummerStorage(t),
 		ComponentStatus: pro3ComponentStatus(),
-		Schedules:       poolPumpSchedules(),
+		Schedules:       solarSummerSchedules(),
 		EventInjector:   injector,
 	}
 
@@ -2259,19 +2439,20 @@ func TestPoolPump_SolarStaleFallsBackToSchedule(t *testing.T) {
 // own `ts`, not from receipt time — the failure mode would otherwise start
 // the pump immediately (zero start delay, 600W above the 500W threshold).
 func TestPoolPump_SolarStaleTsFallsBackImmediately(t *testing.T) {
+	t.Parallel()
 	buf := readPoolPumpScript(t)
 
 	mc := mqtt.NewMockClient()
 
-	// solar-stale-ms defaults to 300000 (5 min) via CONFIG_SCHEMA — not
+	// solar-stale-ms defaults to 300000 (5 min) via the CONFIG defaults — not
 	// overridden here, so this exercises the real default.
 	kvs := solarKVS(nil)
 
 	deviceState := &script.DeviceState{
 		KVS:             kvs,
-		Storage:         make(map[string]interface{}),
+		Storage:         solarSummerStorage(t),
 		ComponentStatus: pro3ComponentStatus(),
-		Schedules:       poolPumpSchedules(),
+		Schedules:       solarSummerSchedules(),
 	}
 
 	ctx, cancel := poolPumpRunContext(t, mc)
@@ -2565,6 +2746,7 @@ func skipIfNowInside(t *testing.T, startMin, stopMin int) {
 // "now" inside the new window, must start the pump. This is the 2026-08-06
 // production failure: without the fix the pump stays off for the whole day.
 func TestPoolPump_ScheduleRewriteIntoPastStartsPump(t *testing.T) {
+	t.Parallel()
 	skipUnlessNowInside(t, poolPumpWideStartMin, poolPumpWideStopMin)
 
 	srv := poolPumpForecastServer(t, poolPumpWidePeakHour, "00:00", "23:59")
@@ -2596,6 +2778,7 @@ func TestPoolPump_ScheduleRewriteIntoPastStartsPump(t *testing.T) {
 // elapsed, the daily re-forecast rewrites it to one containing "now", and the
 // pump must start even though no schedule job fires.
 func TestPoolPump_SunriseRewriteStartsPump(t *testing.T) {
+	t.Parallel()
 	skipUnlessNowInside(t, poolPumpWideStartMin, poolPumpWideStopMin)
 
 	srv := poolPumpForecastServer(t, poolPumpWidePeakHour, "00:00", "23:59")
@@ -2623,6 +2806,7 @@ func TestPoolPump_SunriseRewriteStartsPump(t *testing.T) {
 // that is currently running, rather than leave it running until an
 // evening-stop instant that no longer matches anything.
 func TestPoolPump_ScheduleRewriteAwayStopsPump(t *testing.T) {
+	t.Parallel()
 	skipIfNowInside(t, poolPumpNarrowStartMin, poolPumpNarrowStopMin)
 
 	srv := poolPumpForecastServer(t, poolPumpNarrowPeakHour, "00:00", "23:59")
@@ -2656,6 +2840,7 @@ func TestPoolPump_ScheduleRewriteAwayStopsPump(t *testing.T) {
 // Regression guard: a rewrite that leaves the pump correctly off — "now" is
 // outside both the old and the new window — must not start it.
 func TestPoolPump_ScheduleRewriteOutsideWindowDoesNotStartPump(t *testing.T) {
+	t.Parallel()
 	skipIfNowInside(t, poolPumpNarrowStartMin, poolPumpNarrowStopMin)
 
 	srv := poolPumpForecastServer(t, poolPumpNarrowPeakHour, "00:00", "23:59")
@@ -2694,6 +2879,7 @@ func TestPoolPump_ScheduleRewriteOutsideWindowDoesNotStartPump(t *testing.T) {
 // know") for every job and these tests fail by leaving the pump in the wrong
 // state instead of erroring loudly — exactly the #441 failure shape.
 func TestPoolPump_WrappedScheduleCode_IsWithinRunWindowStartsPump(t *testing.T) {
+	t.Parallel()
 	skipUnlessNowInside(t, poolPumpWideStartMin, poolPumpWideStopMin)
 
 	srv := poolPumpForecastServer(t, poolPumpWidePeakHour, "00:00", "23:59")
@@ -2723,6 +2909,7 @@ func TestPoolPump_WrappedScheduleCode_IsWithinRunWindowStartsPump(t *testing.T) 
 }
 
 func TestPoolPump_WrappedScheduleCode_IsWithinRunWindowStopsPump(t *testing.T) {
+	t.Parallel()
 	skipIfNowInside(t, poolPumpNarrowStartMin, poolPumpNarrowStopMin)
 
 	srv := poolPumpForecastServer(t, poolPumpNarrowPeakHour, "00:00", "23:59")
@@ -2806,6 +2993,7 @@ func poolPumpWinterForecastServer(t *testing.T) *httptest.Server {
 // all and the derivation path in updateNext()'s completion must not run
 // either. The pump keeps running off the window resolved at init.
 func TestPoolPump_DailyCheckNoOpRewriteLeavesWindowAndScheduleUnchanged(t *testing.T) {
+	t.Parallel()
 	skipUnlessNowInside(t, poolPumpWideStartMin, poolPumpWideStopMin)
 
 	srv := poolPumpForecastServer(t, poolPumpWidePeakHour, "00:00", "23:59")
@@ -2877,6 +3065,7 @@ func TestPoolPump_DailyCheckNoOpRewriteLeavesWindowAndScheduleUnchanged(t *testi
 // path must resolve the night window from enable flags alone, which a
 // summer-only derivation would not exercise.
 func TestPoolPump_DailyCheckWinterSwitchDerivesNightWindow(t *testing.T) {
+	t.Parallel()
 	srv := poolPumpWinterForecastServer(t)
 	now := time.Now()
 
@@ -2957,6 +3146,7 @@ func TestPoolPump_DailyCheckWinterSwitchDerivesNightWindow(t *testing.T) {
 // already was — NOT get forced to "off" — even though updateScheduleMode()
 // did write a change (the morning job moved) and windowChanged is true.
 func TestPoolPump_DailyCheckMissingEveningJobLeavesWindowUnresolved(t *testing.T) {
+	t.Parallel()
 	srv := poolPumpForecastServer(t, poolPumpWidePeakHour, "00:00", "23:59")
 	now := time.Now()
 
@@ -3042,6 +3232,7 @@ func TestPoolPump_DailyCheckMissingEveningJobLeavesWindowUnresolved(t *testing.T
 // place, performDailyModeCheck() would never run and schedule-mode would
 // stay 'winter' forever despite a forecast hot enough for 'summer'.
 func TestPoolPump_DailyCheckRunsDuringWaterSupplyProtection(t *testing.T) {
+	t.Parallel()
 	srv := poolPumpForecastServer(t, poolPumpWidePeakHour, "00:00", "23:59")
 	now := time.Now()
 
@@ -3300,6 +3491,7 @@ func waitPoolPumpInit(t *testing.T, deviceState *script.DeviceState) bool {
 // pool-exhausted fallback in acquireCallSlot removed), this either recurses
 // past MAX_CALL_DEPTH's guard or loses every call past the 6th.
 func TestPoolPump_CallSlotBurstExhaustsPoolButSurvives(t *testing.T) {
+	t.Parallel()
 	buf := append(readPoolPumpScript(t), []byte(callSlotTestHarnessJS)...)
 
 	mc := mqtt.NewMockClient()
@@ -3371,6 +3563,7 @@ func TestPoolPump_CallSlotBurstExhaustsPoolButSurvives(t *testing.T) {
 // must still be healthy enough for pool-pump.js's own, unrelated business
 // logic (a button press cycling the pump speed) to work normally afterwards.
 func TestPoolPump_CallSlotsReleaseAfterBurst(t *testing.T) {
+	t.Parallel()
 	buf := append(readPoolPumpScript(t), []byte(callSlotTestHarnessJS)...)
 
 	mc := mqtt.NewMockClient()
@@ -3436,6 +3629,7 @@ func TestPoolPump_CallSlotsReleaseAfterBurst(t *testing.T) {
 // crash trace shows ("Too much recursion ... in function acquireCallSlot").
 // The deferred completion must still run, just later, off the task queue.
 func TestPoolPump_CallSlotDeepChainDefersInsteadOfRecursing(t *testing.T) {
+	t.Parallel()
 	buf := append(readPoolPumpScript(t), []byte(callSlotTestHarnessJS)...)
 
 	mc := mqtt.NewMockClient()
@@ -3493,6 +3687,7 @@ func TestPoolPump_CallSlotDeepChainDefersInsteadOfRecursing(t *testing.T) {
 // error -105, at CALL_DEPTH 0 so it takes the non-deferred branch, and
 // checks the slot count is identical immediately before and after.
 func TestPoolPump_CallSlotErrorPathReleasesSlot(t *testing.T) {
+	t.Parallel()
 	buf := append(readPoolPumpScript(t), []byte(callSlotTestHarnessJS)...)
 
 	mc := mqtt.NewMockClient()
@@ -3549,10 +3744,11 @@ func TestPoolPump_CallSlotErrorPathReleasesSlot(t *testing.T) {
 // outright (KVS.Set fails, KVS.List never lists it). This test instead
 // statically extracts every KVS key suffix the script can write or read
 // (storeValue()/loadValueAsync() literal args, STATE_KEYS values, and
-// CONFIG_SCHEMA "key" entries) straight from the source and checks each
+// the generated CONFIG_KEYS / CONFIG_PACKED_KEY) straight from the source and checks each
 // full key ("script/" + SCRIPT_NAME + "/" + suffix) against the limit, so a
 // future long key name fails here instead of silently on the pump.
 func TestPoolPump_KVSKeyLengthsUnderFirmwareLimit(t *testing.T) {
+	t.Parallel()
 	const firmwareKVSKeyLimit = 42 // device error: "length should be less than 42!"
 
 	src := string(readPoolPumpScript(t))
@@ -3581,15 +3777,22 @@ func TestPoolPump_KVSKeyLengthsUnderFirmwareLimit(t *testing.T) {
 		t.Fatalf("could not find STATE_KEYS block in pool-pump.js — test assumptions stale")
 	}
 
-	schemaBlockRe := regexp.MustCompile(`(?s)var CONFIG_SCHEMA = \{(.*?)\n\};`)
-	if bm := schemaBlockRe.FindStringSubmatch(src); bm != nil {
-		keyRe := regexp.MustCompile(`key:\s*"([a-z0-9-]+)"`)
-		for _, km := range keyRe.FindAllStringSubmatch(bm[1], -1) {
-			suffixes[km[1]] = "CONFIG_SCHEMA"
-		}
-	} else {
-		t.Fatalf("could not find CONFIG_SCHEMA block in pool-pump.js — test assumptions stale")
+	// The generated CONFIG block (#864): the per-key suffixes live in one
+	// comma-separated string, plus the packed key suffix.
+	keysRe := regexp.MustCompile(`var CONFIG_KEYS = "([a-z0-9,-]+)";`)
+	km := keysRe.FindStringSubmatch(src)
+	if km == nil {
+		t.Fatalf("could not find the CONFIG_KEYS string in pool-pump.js — test assumptions stale")
 	}
+	for _, k := range strings.Split(km[1], ",") {
+		suffixes[k] = "CONFIG_KEYS"
+	}
+	packedRe := regexp.MustCompile(`var CONFIG_PACKED_KEY = "([a-z0-9-]+)";`)
+	pm := packedRe.FindStringSubmatch(src)
+	if pm == nil {
+		t.Fatalf("could not find CONFIG_PACKED_KEY in pool-pump.js — test assumptions stale")
+	}
+	suffixes[pm[1]] = "CONFIG_PACKED_KEY"
 
 	if len(suffixes) < 5 {
 		t.Fatalf("only found %d KVS key suffixes — extraction regexes are likely broken, not that the script shrank", len(suffixes))
@@ -3638,6 +3841,7 @@ func TestPoolPump_KVSKeyLengthsUnderFirmwareLimit(t *testing.T) {
 // Static, deterministic, and it fails against the exact commit (2d542cc1)
 // that dropped the gate the first time.
 func TestPoolPump_TaskQueueThrottlesOnCallsInFlight(t *testing.T) {
+	t.Parallel()
 	src := string(readPoolPumpScript(t))
 
 	fnRe := regexp.MustCompile(`(?s)function processTaskQueue\(\)\s*\{(.*?)\n\}\n`)

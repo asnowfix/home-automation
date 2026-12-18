@@ -78,6 +78,59 @@ func GenerateJSConfigSchema(schema *Schema) (string, error) {
 	return b.String(), nil
 }
 
+// jsBlockTag is the marker tag of the generated block for schema: the packed
+// layout (#864) has no CONFIG_SCHEMA any more, so its block is tagged CONFIG.
+func jsBlockTag(schema *Schema) string {
+	if schema.Packed() {
+		return "CONFIG"
+	}
+	return "CONFIG_SCHEMA"
+}
+
+// GenerateJSPackedConfig renders the packed-layout block (#864): the CONFIG
+// defaults object literal (runtime fields only, in schema order, so no code
+// needs to build it from a schema), then the load-order name and KVS key
+// suffix strings, the packed element count, the pack version and the packed
+// key suffix. Types are never emitted: the script takes them from typeof of
+// the default. Descriptions stay `//` comments (zero device heap).
+func GenerateJSPackedConfig(schema *Schema) (string, error) {
+	var b strings.Builder
+	b.WriteString("var CONFIG = {\n")
+	runtime := schema.RuntimeFields()
+	for i, f := range runtime {
+		if f.Description != "" {
+			fmt.Fprintf(&b, "  // %s\n", f.Description)
+		}
+		lit, err := jsLiteral(f)
+		if err != nil {
+			return "", fmt.Errorf("field %q: %w", f.Name, err)
+		}
+		fmt.Fprintf(&b, "  %s: %s", f.Name, lit)
+		if i < len(runtime)-1 {
+			b.WriteString(",")
+		}
+		b.WriteString("\n")
+	}
+	b.WriteString("};\n")
+
+	order := schema.LoadOrderFields()
+	names := make([]string, len(order))
+	keys := make([]string, len(order))
+	for i, f := range order {
+		names[i] = f.Name
+		keys[i] = f.Key
+	}
+	n := len(schema.PackedFields())
+	b.WriteString("// Load order: the first CONFIG_PACKED names are the packed value's elements 1..N\n")
+	b.WriteString("// (element 0 is the version); the rest are read from their own KVS keys.\n")
+	fmt.Fprintf(&b, "var CONFIG_FIELDS = %s;\n", strconv.Quote(strings.Join(names, ",")))
+	fmt.Fprintf(&b, "var CONFIG_KEYS = %s;\n", strconv.Quote(strings.Join(keys, ",")))
+	fmt.Fprintf(&b, "var CONFIG_PACKED = %d;\n", n)
+	fmt.Fprintf(&b, "var CONFIG_PACK_VERSION = %s;\n", strconv.Quote(strconv.Itoa(schema.PackVersion)))
+	fmt.Fprintf(&b, "var CONFIG_PACKED_KEY = %s;\n", strconv.Quote(schema.PackedKey))
+	return b.String(), nil
+}
+
 // GenerateJSZoneKeySpecs renders garden.js's ZONE_KEY_SPECS array literal
 // body from schema.ZoneFields.
 func GenerateJSZoneKeySpecs(schema *Schema) (string, error) {

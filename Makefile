@@ -19,34 +19,10 @@ GO := go
 folder = $1
 endif
 
-export GOTOOLCHAIN=go1.25.3
+export GOTOOLCHAIN=go1.26.12
 
 GOOS := $(shell go env GOOS)
 GOARCH := $(shell go env GOARCH)
-
-mods = $(patsubst %/,%,$(wildcard */go.mod) $(wildcard */*/go.mod) $(wildcard */*/*/go.mod) $(wildcard */*/*/*/go.mod))
-
-# Local daemon dev loop: run/stop/tail a daemon instance built from whichever
-# worktree invokes it, pointed at the real home MQTT broker. --instance local
-# matches myhome-local.sh's convention (avoids RPC topic collisions with the
-# systemd-managed "myhome" instance).
-#
-# State (pidfile/log) lives in a single OS-standard user directory, NOT under
-# the repo/worktree: only one dev daemon should ever run at a time (it binds
-# fixed ports 6080/6060), and a per-worktree location can't see a stale
-# instance left running by a different worktree.
-MYHOME_MQTT_BROKER ?= tcp://192.168.1.2:1883
-ifeq ($(OS),Windows_NT)
-LOCAL_DAEMON_STATE_DIR := $(LOCALAPPDATA)/myhome/local-daemon
-else ifeq ($(OS),Darwin)
-LOCAL_DAEMON_STATE_DIR := $(HOME)/Library/Application Support/myhome/local-daemon
-else
-XDG_STATE_HOME ?= $(HOME)/.local/state
-LOCAL_DAEMON_STATE_DIR := $(XDG_STATE_HOME)/myhome/local-daemon
-endif
-LOCAL_DAEMON_PID := $(LOCAL_DAEMON_STATE_DIR)/myhome.pid
-LOCAL_DAEMON_LOG := $(LOCAL_DAEMON_STATE_DIR)/myhome.log
-LOCAL_DAEMON_PATTERN := daemon run --instance local --mqtt-broker $(MYHOME_MQTT_BROKER)
 
 default: help
 
@@ -55,10 +31,6 @@ help:
 	@echo "  help                  - Show this help message"
 	@echo "  build                 - Build the project"
 	@echo "  run                   - Run the project"
-	@echo "  run-local-daemon      - Start a dev-loop daemon in the background (kills any prior instance first)"
-	@echo "  stop-local-daemon     - Stop the dev-loop daemon started by run-local-daemon"
-	@echo "  status-local-daemon   - Show whether the dev-loop daemon is running"
-	@echo "  logs-local-daemon     - Tail the dev-loop daemon's log file"
 	@echo "  install               - Install the project"
 	@echo "  start                 - Start the service"
 	@echo "  stop                  - Stop the service"
@@ -117,13 +89,14 @@ else
 	$(error unsupported $(@) for OS:$(OS))
 endif
 
+# Upgrade every third-party dependency in every module of go.work, each built standalone
+# (GOWORK=off). Written in Go so it needs nothing beyond the toolchain.
 tidy:
-	$(GO) get -u ./...
-	$(GO) mod tidy
-	$(foreach m,$(mods),$(GO) work use $(dir $(m)) &&) echo
-	$(foreach m,$(mods),(cd $(call folder,$(dir $(m))) && $(GO) list -m -u all) &&) echo
-	$(foreach m,$(mods),(cd $(call folder,$(dir $(m))) && $(GO) get -u ./...) &&) echo
-	$(foreach m,$(mods),(cd $(call folder,$(dir $(m))) && $(GO) mod tidy) &&) echo
+	$(GO) run ./tools/modules tidy
+
+# check-boundaries fails if a library module imports the root module (#359).
+check-boundaries:
+	$(GO) run ./tools/modules check
 
 release:
 	goreleaser build --snapshot --clean --single-target
@@ -131,57 +104,6 @@ release:
 
 run: build
 	$(MAKE) -C myhome $(@)
-
-# Dev-loop daemon: always kills any other instance before starting a fresh
-# one built from the current checkout. Two layers of detection, since the
-# pidfile alone can go stale (state dir wiped, process killed -9 elsewhere):
-#   1. the shared pidfile — authoritative, works across worktrees/sessions
-#   2. a pgrep fallback for a stray instance the pidfile doesn't know about
-# The pgrep pattern also matches this very recipe's own shell (its command
-# text contains the pattern string), so its own $$ (current shell PID) is
-# excluded from the kill list.
-run-local-daemon: build
-	@mkdir -p "$(LOCAL_DAEMON_STATE_DIR)"
-	@if [ -f "$(LOCAL_DAEMON_PID)" ]; then \
-		OLD_PID=$$(cat "$(LOCAL_DAEMON_PID)"); \
-		if kill -0 $$OLD_PID 2>/dev/null; then \
-			echo "run-local-daemon: stopping existing instance (pid $$OLD_PID)"; \
-			kill $$OLD_PID 2>/dev/null; sleep 1; kill -9 $$OLD_PID 2>/dev/null || true; \
-		fi; \
-	fi
-	@PIDS="$$(pgrep -f '$(LOCAL_DAEMON_PATTERN)' 2>/dev/null | grep -v -x $$$$)"; \
-	if [ -n "$$PIDS" ]; then \
-		echo "run-local-daemon: stopping stray instance(s) not tracked by pidfile: $$PIDS"; \
-		kill $$PIDS 2>/dev/null; sleep 1; kill -9 $$PIDS 2>/dev/null || true; \
-	fi
-	@rm -f "$(LOCAL_DAEMON_PID)"
-	@( \
-		if [ -f .env ]; then set -a; . ./.env; set +a; fi; \
-		nohup ./myhome/myhome daemon run --instance local --mqtt-broker $(MYHOME_MQTT_BROKER) > "$(LOCAL_DAEMON_LOG)" 2>&1 & echo $$! > "$(LOCAL_DAEMON_PID)" \
-	)
-	@sleep 1
-	@echo "run-local-daemon: started (pid $$(cat "$(LOCAL_DAEMON_PID)")), logs: $(LOCAL_DAEMON_LOG)"
-
-stop-local-daemon:
-	@if [ -f "$(LOCAL_DAEMON_PID)" ]; then \
-		PID=$$(cat "$(LOCAL_DAEMON_PID)"); \
-		if kill -0 $$PID 2>/dev/null; then kill $$PID && echo "stop-local-daemon: stopped (pid $$PID)"; else echo "stop-local-daemon: pidfile stale, not running"; fi; \
-		rm -f "$(LOCAL_DAEMON_PID)"; \
-	else \
-		echo "stop-local-daemon: no pidfile ($(LOCAL_DAEMON_PID))"; \
-	fi
-	@PIDS="$$(pgrep -f '$(LOCAL_DAEMON_PATTERN)' 2>/dev/null | grep -v -x $$$$)"; \
-	if [ -n "$$PIDS" ]; then kill $$PIDS 2>/dev/null; sleep 1; kill -9 $$PIDS 2>/dev/null || true; fi
-
-status-local-daemon:
-	@if [ -f "$(LOCAL_DAEMON_PID)" ] && kill -0 $$(cat "$(LOCAL_DAEMON_PID)") 2>/dev/null; then \
-		echo "status-local-daemon: running (pid $$(cat "$(LOCAL_DAEMON_PID)"))"; \
-	else \
-		echo "status-local-daemon: not running"; \
-	fi
-
-logs-local-daemon:
-	@tail -n 100 -f "$(LOCAL_DAEMON_LOG)"
 
 # TESTFLAGS is threaded through both test invocations so the race detector can
 # be switched on without editing this file:
@@ -264,6 +186,20 @@ logs-local-daemon:
 #                                                                          which accounts for the whole
 #                                                                          delta. Real added cost, so the
 #                                                                          timeout moves with it.)
+#   2026-11-09  internal/shelly/scripts  33.777s, 1 CPU, -race, -parallel=32  ->  120s
+#               (#748: t.Parallel() on every pool-pump and schedule-wrap test, plus an
+#               explicit -parallel=$(TESTPARALLEL). The package is wait-bound, not
+#               CPU-bound: 24 CPUs ran it in 38.8s with only 12.6s of CPU time. Go's
+#               -parallel defaults to GOMAXPROCS, so `taskset -c 0` with the default ran one
+#               test at a time and took 634.934s; the same single CPU with -parallel=24 took
+#               35.3s. Pinning -parallel makes the duration nearly independent of core count.
+#               Measured by `make timeout-check` (pinned to ONE CPU, the worst case): scripts
+#               33.777s, jstarget 29.919s, blu 8.507s, smoke 6.335s. Flake check, same
+#               binary, -parallel=32: 3 runs on 1 CPU (33.2s/33.0s/33.5s) and 3 on 24 CPUs
+#               (29.9s/31.7s/30.2s), no failures and no data races. 33.777 * 1.1 = 37.2s;
+#               120s is deliberately conservative (3.6x) for slower CI cores and contention.
+#               CI (ubuntu-latest, 4 vCPU, -cover, default -parallel=4) measured 158-165s
+#               before this change.)
 #
 # History, same package under -race: 507s (08-23) -> 591s (08-24) -> 627s
 # (08-25) -> 685s (08-26, before the split). It crossed Go's 600s default on
@@ -286,15 +222,26 @@ TESTFLAGS ?= -race
 # five times across workflows against `make test` twice, so a timeout that
 # covers only `test` covers the minority case -- which is exactly how #552
 # survived its first fix.
-TESTTIMEOUT ?= 674s
+TESTTIMEOUT ?= 120s
+
+# TESTPARALLEL pins `go test -parallel` explicitly. Go defaults it to GOMAXPROCS,
+# and internal/shelly/scripts is wait-bound (emulator timers), not CPU-bound:
+# on one CPU the default ran one test at a time and took 634.934s, while
+# `-parallel=24` on the same single CPU took 35.3s (CPU time 9.2s). Leaving the
+# default made the package's duration depend on the runner's core count (#748).
+# Like TESTTIMEOUT it is a separate variable so overriding TESTFLAGS cannot drop
+# it, and it must be applied to EVERY target that runs the suite.
+TESTPARALLEL ?= 32
 
 test: build
 	bash linux/systemd/update_test.sh
-	$(GO) test $(TESTFLAGS) -timeout=$(TESTTIMEOUT) ./...
+	python3 -I linux/debian/postinst_test.py
+	$(GO) run ./tools/modules check
+	$(GO) test $(TESTFLAGS) -parallel=$(TESTPARALLEL) -timeout=$(TESTTIMEOUT) ./...
 	@rc=0; for dir in $$(awk '/\t\.\//{sub(/\t\.\//, ""); print}' go.work); do \
 	  if find $$dir \( -mindepth 1 -type d -exec test -f "{}/go.mod" \; -prune \) \
 	          -o \( -type f -name "*_test.go" -print -quit \) 2>/dev/null | grep -q .; then \
-	    (cd $$dir && $(GO) test $(TESTFLAGS) -timeout=$(TESTTIMEOUT) ./...) || rc=1; \
+	    (cd $$dir && $(GO) test $(TESTFLAGS) -parallel=$(TESTPARALLEL) -timeout=$(TESTTIMEOUT) ./...) || rc=1; \
 	  fi; \
 	done; exit $$rc
 
@@ -305,17 +252,25 @@ test-race:
 
 cover: build
 	@mkdir -p coverage
-	$(GO) test -timeout=$(TESTTIMEOUT) -covermode=atomic -coverprofile=coverage/root.cov ./...
+	$(GO) test -parallel=$(TESTPARALLEL) -timeout=$(TESTTIMEOUT) -covermode=atomic -coverprofile=coverage/root.cov ./...
 	@rc=0; for dir in $$(awk '/\t\.\//{sub(/\t\.\//, ""); print}' go.work); do \
 	  if find $$dir \( -mindepth 1 -type d -exec test -f "{}/go.mod" \; -prune \) \
 	          -o \( -type f -name "*_test.go" -print -quit \) 2>/dev/null | grep -q .; then \
 	    sdir=$$(echo $$dir | tr '/' '_'); \
-	    (cd $$dir && $(GO) test -timeout=$(TESTTIMEOUT) -covermode=atomic -coverprofile=$(CURDIR)/coverage/$$sdir.cov ./...) || rc=1; \
+	    (cd $$dir && $(GO) test -parallel=$(TESTPARALLEL) -timeout=$(TESTTIMEOUT) -covermode=atomic -coverprofile=$(CURDIR)/coverage/$$sdir.cov ./...) || rc=1; \
 	  fi; \
 	done; \
 	echo "mode: atomic" > coverage.txt; \
 	for f in coverage/*.cov; do grep -v "^mode:" "$$f" >> coverage.txt 2>/dev/null || true; done; \
 	exit $$rc
+
+# timeout-check re-derives the timeout from a SHORT run: it pins the scripts
+# packages to one CPU (the worst case), runs them with -parallel=$(TESTPARALLEL),
+# and fails if TESTTIMEOUT is below the slowest package's duration + 10%.
+# Run it when the suite has grown; raise TESTTIMEOUT (and the dated history
+# above) from a successful run only.
+timeout-check:
+	python3 -I tools/timeout_check.py $(TESTTIMEOUT) $(TESTPARALLEL) $(TESTFLAGS) -- ./internal/shelly/scripts/...
 
 # stress: run timing-sensitive packages with GOMAXPROCS=2 and -count=10 to
 # simulate CI-like goroutine starvation. Catches flaky tests that pass locally
@@ -340,11 +295,6 @@ build: generate
 	$(MAKE) -C myhome $(@)
 
 generate:
-	$(GO) generate ./internal/myhome/ui/...
-	$(GO) generate ./myhome/ctl/pool
-	$(GO) generate ./myhome/ctl/garden
-	$(GO) generate ./internal/myhome/shelly/script
-	$(GO) generate ./internal/shelly/scripts/jstarget
 	$(GO) generate ./...
 
 VERSION ?= $(shell git describe --tags --match 'v*' --always 2>/dev/null | sed 's/^v//')

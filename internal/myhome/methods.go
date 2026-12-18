@@ -38,6 +38,12 @@ func RegisterMethodHandler(name Verb, mh MethodHandler) {
 	}
 }
 
+// UnregisterMethodHandler removes a verb's handler. It exists so tests that
+// register a stub can leave the shared registry as they found it.
+func UnregisterMethodHandler(name Verb) {
+	delete(methods, name)
+}
+
 var methods map[Verb]*Method = make(map[Verb]*Method)
 
 var signatures map[Verb]MethodSignature = map[Verb]MethodSignature{
@@ -95,6 +101,14 @@ var signatures map[Verb]MethodSignature = map[Verb]MethodSignature{
 		},
 		NewResult: func() any {
 			return nil
+		},
+	},
+	DeviceExport: {
+		NewParams: func() any {
+			return "" // name pattern, "*" for all devices
+		},
+		NewResult: func() any {
+			return &[]*Device{}
 		},
 	},
 	TemperatureGet: {
@@ -241,6 +255,14 @@ var signatures map[Verb]MethodSignature = map[Verb]MethodSignature{
 			return &RoomDeleteResult{}
 		},
 	},
+	RoomSetup: {
+		NewParams: func() any {
+			return &RoomSetupParams{}
+		},
+		NewResult: func() any {
+			return &RoomSetupResult{}
+		},
+	},
 	DeviceSetRoom: {
 		NewParams: func() any {
 			return &DeviceSetRoomParams{}
@@ -313,6 +335,14 @@ var signatures map[Verb]MethodSignature = map[Verb]MethodSignature{
 			return &PoolGetStatusResult{}
 		},
 	},
+	PoolSnapshot: {
+		NewParams: func() any {
+			return nil
+		},
+		NewResult: func() any {
+			return &PoolSnapshotResult{}
+		},
+	},
 	SolarClaimersList: {
 		NewParams: func() any {
 			return nil
@@ -335,6 +365,86 @@ var signatures map[Verb]MethodSignature = map[Verb]MethodSignature{
 		},
 		NewResult: func() any {
 			return &FetchDeleteResult{}
+		},
+	},
+	VacuumList: {
+		NewParams: func() any {
+			return nil
+		},
+		NewResult: func() any {
+			return &VacuumListResult{}
+		},
+	},
+	VacuumStatusGet: {
+		NewParams: func() any {
+			return &VacuumParams{}
+		},
+		NewResult: func() any {
+			return &VacuumRobot{}
+		},
+	},
+	VacuumCommand: {
+		NewParams: func() any {
+			return &VacuumCommandParams{}
+		},
+		NewResult: func() any {
+			return &VacuumOKResult{}
+		},
+	},
+	VacuumClean: {
+		NewParams: func() any {
+			return &VacuumCleanParams{}
+		},
+		NewResult: func() any {
+			return &VacuumCleanResult{}
+		},
+	},
+	VacuumRooms: {
+		NewParams: func() any {
+			return &VacuumParams{}
+		},
+		NewResult: func() any {
+			return &VacuumRoomsResult{}
+		},
+	},
+	VacuumRoomName: {
+		NewParams: func() any {
+			return &VacuumRoomNameParams{}
+		},
+		NewResult: func() any {
+			return &VacuumOKResult{}
+		},
+	},
+	VacuumRoomAssign: {
+		NewParams: func() any {
+			return &VacuumRoomAssignParams{}
+		},
+		NewResult: func() any {
+			return &VacuumRoomAssignResult{}
+		},
+	},
+	VacuumRoomsSync: {
+		NewParams: func() any {
+			return &VacuumParams{}
+		},
+		NewResult: func() any {
+			return &VacuumRoomsSyncResult{}
+		},
+	},
+	VacuumExport: {
+		NewParams: func() any {
+			return nil
+		},
+		NewResult: func() any {
+			return &VacuumDump{}
+		},
+	},
+	VacuumImport: {
+		NewParams: func() any {
+			return &VacuumDump{}
+		},
+		NewResult: func() any {
+			return &VacuumImportResult{}
 		},
 	},
 }

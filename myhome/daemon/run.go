@@ -2,16 +2,28 @@ package daemon
 
 import (
 	"fmt"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/asnowfix/home-automation/internal/myhome"
+	"github.com/asnowfix/home-automation/myhome/attendance"
 	"github.com/asnowfix/home-automation/myhome/ctl/options"
+	"github.com/asnowfix/home-automation/myhome/events/metricsdb"
+	mqttclient "github.com/asnowfix/home-automation/myhome/mqtt"
+	"github.com/asnowfix/home-automation/myhome/vacuum"
 	"github.com/asnowfix/home-automation/pkg/sfr"
 	"github.com/go-logr/logr"
+	"github.com/kardianos/service"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 )
+
+func defaultMetricsDBPath() string {
+	return "metrics.db"
+}
 
 func defaultEventsDBPath() string {
 	return "events.db"
@@ -41,6 +53,7 @@ func loadConfigFile(v *viper.Viper, log logr.Logger) error {
 var disableGen1Proxy bool
 var disableOccupancyService bool
 var disableTemperatureService bool
+var disableElectricityService bool
 var disableAutoSetup bool
 var disableEventsService bool
 
@@ -57,14 +70,22 @@ func init() {
 	runCmd.PersistentFlags().IntVarP(&options.Flags.MqttWatchdogMaxFailures, "mqtt-watchdog-max-failures", "F", options.MQTT_WATCHDOG_MAX_FAILURES, "MQTT watchdog max consecutive failures before restart")
 	runCmd.PersistentFlags().DurationVar(&options.Flags.MqttReconnectInterval, "mqtt-reconnect-interval", options.MQTT_RECONNECT_INTERVAL, "Interval for periodic MQTT reconnection to refresh retained messages (0 to disable)")
 	runCmd.PersistentFlags().DurationVar(&options.Flags.MqttBrokerClientLogInterval, "mqtt-broker-client-log-interval", options.MQTT_BROKER_CLIENT_LOG_INTERVAL, "Interval for logging MQTT broker connected clients (0 to disable)")
+	runCmd.PersistentFlags().IntVar(&options.Flags.MqttBrokerClientWritesPending, "mqtt-broker-client-writes-pending", options.MQTT_BROKER_CLIENT_WRITES_PENDING, "Embedded MQTT broker: max pending outbound messages per client before drops (0 = Mochi default, 8192)")
 	runCmd.PersistentFlags().StringVarP(&options.Flags.EventsDir, "events-dir", "E", "", "Directory to write received MQTT events as JSON files")
 	runCmd.PersistentFlags().IntVarP(&options.Flags.UiPort, "ui-port", "p", options.HTTP_DEFAULT_PORT, "UI listen port (default "+strconv.Itoa(options.HTTP_DEFAULT_PORT)+")")
 	runCmd.PersistentFlags().BoolVar(&options.Flags.EnableGen1Proxy, "enable-gen1-proxy", false, "Enable the Gen1 HTTP->MQTT proxy (requires embedded broker)")
 	runCmd.PersistentFlags().BoolVar(&disableGen1Proxy, "disable-gen1-proxy", false, "Disable the Gen1 HTTP->MQTT proxy (mutually exclusive with --enable-gen1-proxy)")
 	runCmd.PersistentFlags().BoolVar(&options.Flags.EnableOccupancyService, "enable-occupancy-service", false, "Enable the occupancy service (auto-enabled with device manager)")
 	runCmd.PersistentFlags().BoolVar(&disableOccupancyService, "disable-occupancy-service", false, "Disable the occupancy service (mutually exclusive with --enable-occupancy-service)")
+	runCmd.PersistentFlags().DurationVar(&options.Flags.OccupancyAwayAfter, "occupancy-away-after", 15*time.Minute, "Time with no input change and no household phone seen before the house is considered away (0 disables the away signal)")
 	runCmd.PersistentFlags().BoolVar(&options.Flags.EnableTemperatureService, "enable-temperature-service", false, "Enable the temperature service (auto-enabled with device manager)")
 	runCmd.PersistentFlags().BoolVar(&disableTemperatureService, "disable-temperature-service", false, "Disable the temperature service (mutually exclusive with --enable-temperature-service)")
+	runCmd.PersistentFlags().BoolVar(&options.Flags.EnableElectricityService, "enable-electricity-service", false, "Enable the electricity pricing publisher (auto-enabled with device manager)")
+	runCmd.PersistentFlags().BoolVar(&disableElectricityService, "disable-electricity-service", false, "Disable the electricity pricing publisher (mutually exclusive with --enable-electricity-service)")
+	runCmd.PersistentFlags().StringVar(&options.Flags.ElectricityCheapIntervals, "cheap-electricity", "23:15-07:15", "Cheap electricity window(s): HH:MM-HH:MM[,HH:MM-HH:MM]")
+	runCmd.PersistentFlags().Float64Var(&options.Flags.WeatherLatitude, "weather-latitude", 0, "Location latitude for weather forecast (decimal degrees)")
+	runCmd.PersistentFlags().BoolVar(&options.Flags.DisableWeatherPublisher, "disable-weather-publisher", false, "Do not publish the retained weather forecast (myhome/weather/forecast)")
+	runCmd.PersistentFlags().Float64Var(&options.Flags.WeatherLongitude, "weather-longitude", 0, "Location longitude for weather forecast (decimal degrees)")
 	runCmd.PersistentFlags().BoolVar(&options.Flags.EnableMetricsExporter, "enable-metrics-exporter", false, "Enable the Prometheus metrics exporter (auto-enabled with device manager)")
 	runCmd.PersistentFlags().IntVar(&options.Flags.MetricsExporterPort, "metrics-exporter-port", options.PROMETHEUS_DEFAULT_PORT, "Prometheus metrics exporter HTTP port")
 	runCmd.PersistentFlags().StringVar(&options.Flags.MetricsExporterTopic, "metrics-exporter-topic", "shelly/metrics", "MQTT topic for Shelly device metrics")
@@ -74,6 +95,8 @@ func init() {
 	runCmd.PersistentFlags().StringVarP(&options.Flags.InstanceName, "instance", "I", "myhome", "Server instance name for RPC topics (default: myhome)")
 	runCmd.PersistentFlags().StringVar(&options.Flags.EventsDBPath, "events-db", defaultEventsDBPath(), "Path to the events SQLite database")
 	runCmd.PersistentFlags().DurationVar(&options.Flags.EventsRetention, "events-retention", 90*24*time.Hour, "Retention period for event records (default 90 days)")
+	runCmd.PersistentFlags().StringVar(&options.Flags.MetricsDBPath, "metrics-db", defaultMetricsDBPath(), "Path to the device-health metrics SQLite database")
+	runCmd.PersistentFlags().DurationVar(&options.Flags.MetricsRetention, "metrics-retention", metricsdb.DefaultRetention, "Retention period for metric samples (default 7 days)")
 	runCmd.PersistentFlags().BoolVar(&disableEventsService, "disable-events-service", false, "Disable the event recording service")
 	runCmd.PersistentFlags().StringVar(&options.Flags.RemoteProxy, "remote-proxy", "", "Forward /devices/... requests to a remote myhome daemon (e.g. http://home-pi:6080) instead of connecting directly")
 	runCmd.PersistentFlags().DurationVar(&options.Flags.SolarStaleAfter, "solar-stale-after", options.SOLAR_STALE_AFTER, "Solar aggregator: exclude a source's reading from the total once it is older than this")
@@ -88,6 +111,7 @@ func init() {
 	runCmd.MarkFlagsMutuallyExclusive("enable-gen1-proxy", "disable-gen1-proxy")
 	runCmd.MarkFlagsMutuallyExclusive("enable-occupancy-service", "disable-occupancy-service")
 	runCmd.MarkFlagsMutuallyExclusive("enable-temperature-service", "disable-temperature-service")
+	runCmd.MarkFlagsMutuallyExclusive("enable-electricity-service", "disable-electricity-service")
 }
 
 var runCmd = &cobra.Command{
@@ -155,6 +179,12 @@ var runCmd = &cobra.Command{
 		if v.IsSet("daemon.mqtt_broker_client_log_interval") && !cmd.Flags().Changed("mqtt-broker-client-log-interval") {
 			options.Flags.MqttBrokerClientLogInterval = v.GetDuration("daemon.mqtt_broker_client_log_interval")
 		}
+		if v.IsSet("daemon.mqtt_broker_client_writes_pending") && !cmd.Flags().Changed("mqtt-broker-client-writes-pending") {
+			options.Flags.MqttBrokerClientWritesPending = v.GetInt("daemon.mqtt_broker_client_writes_pending")
+		}
+		if options.Flags.MqttBrokerClientWritesPending < 0 {
+			return fmt.Errorf("invalid mqtt-broker-client-writes-pending %d: must be >= 0 (0 = Mochi default)", options.Flags.MqttBrokerClientWritesPending)
+		}
 		if v.IsSet("daemon.reconcile_interval") && !cmd.Flags().Changed("reconcile-interval") {
 			options.Flags.ReconcileInterval = v.GetDuration("daemon.reconcile_interval")
 		}
@@ -170,8 +200,26 @@ var runCmd = &cobra.Command{
 		if v.IsSet("daemon.enable_occupancy_service") && !cmd.Flags().Changed("enable-occupancy-service") {
 			options.Flags.EnableOccupancyService = v.GetBool("daemon.enable_occupancy_service")
 		}
+		if v.IsSet("daemon.occupancy_away_after") && !cmd.Flags().Changed("occupancy-away-after") {
+			options.Flags.OccupancyAwayAfter = v.GetDuration("daemon.occupancy_away_after")
+		}
 		if v.IsSet("daemon.enable_temperature_service") && !cmd.Flags().Changed("enable-temperature-service") {
 			options.Flags.EnableTemperatureService = v.GetBool("daemon.enable_temperature_service")
+		}
+		if v.IsSet("daemon.enable_electricity_service") && !cmd.Flags().Changed("enable-electricity-service") {
+			options.Flags.EnableElectricityService = v.GetBool("daemon.enable_electricity_service")
+		}
+		if v.IsSet("electricity.cheap_intervals") && !cmd.Flags().Changed("cheap-electricity") {
+			options.Flags.ElectricityCheapIntervals = v.GetString("electricity.cheap_intervals")
+		}
+		if v.IsSet("weather.latitude") && !cmd.Flags().Changed("weather-latitude") {
+			options.Flags.WeatherLatitude = v.GetFloat64("weather.latitude")
+		}
+		if v.IsSet("weather.longitude") && !cmd.Flags().Changed("weather-longitude") {
+			options.Flags.WeatherLongitude = v.GetFloat64("weather.longitude")
+		}
+		if v.IsSet("weather.disable_publisher") && !cmd.Flags().Changed("disable-weather-publisher") {
+			options.Flags.DisableWeatherPublisher = v.GetBool("weather.disable_publisher")
 		}
 		if v.IsSet("daemon.disable_device_manager") && !cmd.Flags().Changed("disable-device-manager") {
 			disableDeviceManager = v.GetBool("daemon.disable_device_manager")
@@ -229,6 +277,13 @@ var runCmd = &cobra.Command{
 		if v.IsSet("events.retention") && !cmd.Flags().Changed("events-retention") {
 			options.Flags.EventsRetention = v.GetDuration("events.retention")
 		}
+		// Metrics store config (metrics_store.* / MYHOME_METRICS_STORE_*)
+		if v.IsSet("metrics_store.db") && !cmd.Flags().Changed("metrics-db") {
+			options.Flags.MetricsDBPath = v.GetString("metrics_store.db")
+		}
+		if v.IsSet("metrics_store.retention") && !cmd.Flags().Changed("metrics-retention") {
+			options.Flags.MetricsRetention = v.GetDuration("metrics_store.retention")
+		}
 		if cmd.Flags().Changed("disable-events-service") && disableEventsService {
 			options.Flags.EnableEventsService = false
 		} else if v.IsSet("events.enabled") && !v.GetBool("events.enabled") {
@@ -237,6 +292,16 @@ var runCmd = &cobra.Command{
 			options.Flags.EnableEventsService = !disableDeviceManager
 			if options.Flags.EnableEventsService {
 				log.Info("Auto-enabling events service (device manager enabled)")
+			}
+		}
+
+		// Handle electricity service flags — auto-enable with device manager
+		if cmd.Flags().Changed("disable-electricity-service") && disableElectricityService {
+			options.Flags.EnableElectricityService = false
+		} else if !cmd.Flags().Changed("enable-electricity-service") && !cmd.Flags().Changed("disable-electricity-service") {
+			options.Flags.EnableElectricityService = !disableDeviceManager
+			if options.Flags.EnableElectricityService {
+				log.Info("Auto-enabling electricity service (device manager enabled)")
 			}
 		}
 
@@ -297,20 +362,112 @@ var runCmd = &cobra.Command{
 		options.Flags.SFRPassword = v.GetString("sfr.password")
 		sfr.Init(options.Flags.SFRUsername, options.Flags.SFRPassword)
 
+		// Attendance (#916): access points whose Wi-Fi stations are recorded.
+		// Like Beem/SFR, never CLI flags; the login belongs in .env.
+		readAttendanceConfig(v)
+
+		// Robot vacuum (#626): enabled automatically when both BLID and
+		// password are set. See readVacuumConfig.
+		readVacuumConfig(v)
+
 		// Store Viper instance in global options for daemon to use
 		options.ViperConfig = v
 
-		// Dispatch through the kardianos service wrapper for both modes:
-		// - Interactive (foreground shell): runs daemon.Start()/Run() directly,
-		//   blocking until the context is canceled (unchanged behavior).
-		// - Windows service (launched by the SCM): connects to the Service
-		//   Control Manager dispatcher and reports RUNNING, which is required
-		//   for the SCM to consider the service started (fixes error 1053).
-		s, _, err := load(ctx, nil)
-		if err != nil {
-			return err
+		// A Windows service must answer the Service Control Manager, else start
+		// fails with error 1053. Everywhere else (foreground, systemd) run the
+		// daemon directly so that a Run() error ends the process.
+		asWindowsService := runtime.GOOS == "windows" && !service.Interactive()
+
+		// Crash capture (#909): only the daemon installs it, never `ctl`.
+		// The SCM starts services in System32, so anchor the directory.
+		dir := crashDir
+		if asWindowsService {
+			dir = filepath.Join(serviceDataDir(), crashDir)
 		}
-		log.Info("Running")
-		return s.Run()
+		closeCrash, err := installCrashOutput(dir, time.Now())
+		if err != nil {
+			log.Error(err, "Crash output not installed, continuing without it")
+		} else {
+			defer closeCrash()
+		}
+		crashTestTrigger(log) // no-op unless built with -tags crashtest
+
+		if asWindowsService {
+			s, _, err := load(ctx, nil)
+			if err != nil {
+				return err
+			}
+			log.Info("Running as a Windows service")
+			return s.Run()
+		}
+
+		daemon := NewDaemon(ctx)
+		log.Info("Running in foreground")
+		return daemon.Run()
 	},
+}
+
+// readAttendanceConfig loads the attendance settings (#916). Viper reads
+// MYHOME_ATTENDANCE_ACCESS_POINTS (space-separated), MYHOME_ATTENDANCE_POLL,
+// MYHOME_ATTENDANCE_AP_USERNAME and MYHOME_ATTENDANCE_AP_PASSWORD from the
+// environment (the packaged daemon's .env) or the config file. The access
+// points' ubus login defaults to root with an empty password, which is what
+// an OpenWrt-based access point with no device password accepts.
+func readAttendanceConfig(v *viper.Viper) {
+	v.SetDefault("attendance.poll", "60s")
+	v.SetDefault("attendance.disconnect_after", attendance.DefaultDisconnectAfter.String())
+	v.SetDefault("attendance.ap_username", "root")
+	options.Flags.AttendanceAccessPoints = v.GetStringSlice("attendance.access_points")
+	options.Flags.AttendancePoll = v.GetDuration("attendance.poll")
+	options.Flags.AttendanceDisconnectAfter = v.GetDuration("attendance.disconnect_after")
+	options.Flags.AttendanceAPUsername = v.GetString("attendance.ap_username")
+	options.Flags.AttendanceAPPassword = v.GetString("attendance.ap_password")
+	// SNMP access points (#943). The community is a secret: .env only.
+	options.Flags.AttendanceSNMPAccessPoints = v.GetStringSlice("attendance.snmp_access_points")
+	options.Flags.AttendanceSNMPClientsOID = v.GetString("attendance.snmp_clients_oid")
+	options.Flags.AttendanceSNMPCountOID = v.GetString("attendance.snmp_count_oid")
+	options.Flags.SNMPGetCommunity = v.GetString("snmp.get_community")
+}
+
+// readVacuumConfig loads the robot vacuum settings. Viper reads
+// MYHOME_VACUUM_BLID / MYHOME_VACUUM_PASSWORD / MYHOME_VACUUM_HOST and the
+// iRobot cloud account MYHOME_IROBOT_EMAIL / MYHOME_IROBOT_PASSWORD (#628) from
+// the environment (the packaged daemon's .env) or the config file. Like
+// Beem/SFR, these are never CLI flags, and the passwords belong in .env only.
+func readVacuumConfig(v *viper.Viper) {
+	options.Flags.VacuumBLID = v.GetString("vacuum.blid")
+	options.Flags.VacuumPassword = v.GetString("vacuum.password")
+	options.Flags.VacuumHost = v.GetString("vacuum.host")
+	options.Flags.VacuumWake = v.GetBool("vacuum.wake")
+	// The MQTT bridge (#782) is on by default since #917: it only acts when the
+	// robot is configured, and it lets other daemons see the robot. Set
+	// MYHOME_VACUUM_BRIDGE=false (or vacuum.bridge: false) to turn it off.
+	v.SetDefault("vacuum.bridge", true)
+	options.Flags.VacuumBridge = v.GetBool("vacuum.bridge")
+	options.Flags.IRobotEmail = v.GetString("irobot.email")
+	options.Flags.IRobotPassword = v.GetString("irobot.password")
+}
+
+// vacuumConfig is the vacuum service configuration read by readVacuumConfig.
+func vacuumConfig() vacuum.Config {
+	return vacuum.Config{
+		BLID:     options.Flags.VacuumBLID,
+		Password: options.Flags.VacuumPassword,
+		Host:     options.Flags.VacuumHost,
+		Wake:     options.Flags.VacuumWake,
+		Bridge:   options.Flags.VacuumBridge,
+
+		IRobotEmail:    options.Flags.IRobotEmail,
+		IRobotPassword: options.Flags.IRobotPassword,
+	}
+}
+
+// setVacuumWill registers the vacuum bridge's availability last-will through
+// set (mqtt.SetWill in production) when the bridge is on and the robot is
+// configured; otherwise it does nothing, so the MQTT client has no will.
+func setVacuumWill(cfg vacuum.Config, set func(mqttclient.Will) error) error {
+	if !cfg.Bridge || !cfg.Enabled() {
+		return nil
+	}
+	return set(vacuum.AvailabilityWill(cfg.BLID, myhome.InstanceName))
 }

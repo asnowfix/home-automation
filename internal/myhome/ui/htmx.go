@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"html/template"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"github.com/asnowfix/home-automation/myhome/events"
 	shellyapi "github.com/asnowfix/home-automation/pkg/shelly"
 	"github.com/go-logr/logr"
+	"github.com/jmoiron/sqlx"
 )
 
 // HTMXHandler returns handlers for HTMX partial HTML responses
@@ -24,16 +26,18 @@ type HTMXHandler struct {
 	db               DeviceRegistry
 	eventsSvc        *events.Service
 	accountsRegistry *accounts.Registry
+	sqlDB            *sqlx.DB // room agenda cache (room_agenda_cache); may be nil
 }
 
 // NewHTMXHandler creates a new HTMX handler
-func NewHTMXHandler(ctx context.Context, log logr.Logger, db DeviceRegistry, eventsSvc *events.Service, accountsRegistry *accounts.Registry) *HTMXHandler {
+func NewHTMXHandler(ctx context.Context, log logr.Logger, db DeviceRegistry, eventsSvc *events.Service, accountsRegistry *accounts.Registry, sqlDB *sqlx.DB) *HTMXHandler {
 	return &HTMXHandler{
 		ctx:              ctx,
 		log:              log,
 		db:               db,
 		eventsSvc:        eventsSvc,
 		accountsRegistry: accountsRegistry,
+		sqlDB:            sqlDB,
 	}
 }
 
@@ -146,11 +150,8 @@ func (h *HTMXHandler) DeviceCards(w http.ResponseWriter, r *http.Request) {
 
 	h.log.Info("DeviceCards: rendering template", "device_count", len(deviceViews))
 
-	// Render all device cards
-	tmpl := template.Must(template.New("device-cards").Funcs(cardTemplateFuncs()).Parse(deviceCardsTemplate))
-
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := tmpl.Execute(w, deviceViews); err != nil {
+	if err := deviceRowTmpl.ExecuteTemplate(w, "devices", deviceViews); err != nil {
 		h.log.Error(err, "DeviceCards: failed to render device cards")
 		http.Error(w, "render error", http.StatusInternalServerError)
 		return
@@ -177,35 +178,204 @@ func (h *HTMXHandler) DeviceCard(w http.ResponseWriter, r *http.Request) {
 	applyPoolStatus(h.ctx, views)
 	dv := views[0]
 
-	tmpl := template.Must(template.New("device-card").Funcs(cardTemplateFuncs()).Parse(deviceCardTemplate))
-
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := tmpl.Execute(w, dv); err != nil {
+	if err := deviceRowTmpl.ExecuteTemplate(w, "device", dv); err != nil {
 		h.log.Error(err, "failed to render device card")
 		http.Error(w, "render error", http.StatusInternalServerError)
 	}
 }
 
+// agendaSlot mirrors the JSON stored in room_agenda_cache.
+type agendaSlot struct {
+	S int `json:"s"` // start minutes since midnight
+	E int `json:"e"` // end minutes since midnight
+}
+
+// RoomView is the template data for a single room card.
+type RoomView struct {
+	ID      string
+	Name    string
+	Kinds   []string
+	Levels  map[string]float64
+	ICalURL string
+
+	// every device of the room, rendered with the Devices-section row
+	Devices []DeviceView
+	// today's agenda from cache (nil if not available)
+	AgendaSlots []agendaSlot
+	AgendaNow   bool   // is current time in a busy slot?
+	AgendaNext  string // e.g. "busy at 18:00" or "free until 22:00"
+
+	// the card's Clean shortcut (#817): the room page's control, same plan
+	Clean roomVacuumView
+}
+
+func (h *HTMXHandler) roomAgenda(roomID string) []agendaSlot {
+	if h.sqlDB == nil {
+		return nil
+	}
+	var row struct {
+		Slots string `db:"slots"`
+	}
+	if err := h.sqlDB.Get(&row, `SELECT slots FROM room_agenda_cache WHERE room_id = ?`, roomID); err != nil {
+		return nil
+	}
+	var slots []agendaSlot
+	if err := json.Unmarshal([]byte(row.Slots), &slots); err != nil {
+		return nil
+	}
+	return slots
+}
+
+func formatMinutes(m int) string {
+	return fmt.Sprintf("%02d:%02d", m/60, m%60)
+}
+
+func agendaStatus(slots []agendaSlot) (inBusy bool, next string) {
+	now := time.Now()
+	currentMin := now.Hour()*60 + now.Minute()
+	for _, s := range slots {
+		if currentMin >= s.S && currentMin < s.E {
+			return true, "free at " + formatMinutes(s.E)
+		}
+	}
+	// find next upcoming slot
+	for _, s := range slots {
+		if s.S > currentMin {
+			return false, "busy at " + formatMinutes(s.S)
+		}
+	}
+	return false, ""
+}
+
+// roomsTmpl is parsed once, from the same row templates as the Devices
+// section so a room lists devices with the very same row (a template cannot be
+// cloned once executed, hence a second parse rather than deviceRowTmpl.Clone).
+var roomsTmpl = template.Must(template.New("rooms").Funcs(rowTemplateFuncs()).Funcs(template.FuncMap{
+	"kindColor": func(k string) string {
+		switch k {
+		case "bedroom":
+			return "is-info"
+		case "office":
+			return "is-warning"
+		case "living-room":
+			return "is-success"
+		case "kitchen":
+			return "is-danger"
+		default:
+			return "is-light"
+		}
+	},
+}).Parse(deviceRowsTemplate + roomCleanTemplate + roomsListTemplate))
+
 // RoomsList renders the rooms list HTML fragment
 func (h *HTMXHandler) RoomsList(w http.ResponseWriter, r *http.Request) {
-	// Call the temperature.list RPC method
-	mh, err := myhome.Methods(myhome.TemperatureList)
-	if err != nil {
-		http.Error(w, "method not found", http.StatusInternalServerError)
-		return
+	// The temperature service may be disabled: rooms are then empty and every
+	// device lands in "Unassigned", so the page still lists each device once.
+	roomsDisabled := false
+	var roomMap myhome.TemperatureRoomList
+	if mh, err := myhome.Methods(myhome.TemperatureList); err != nil {
+		roomsDisabled = true
+	} else {
+		res, err := mh.ActionE(h.ctx, mh.Signature.NewParams())
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		rm, ok := res.(*myhome.TemperatureRoomList)
+		if !ok {
+			http.Error(w, "unexpected result type", http.StatusInternalServerError)
+			return
+		}
+		roomMap = *rm
 	}
 
-	params := mh.Signature.NewParams()
-	res, err := mh.ActionE(h.ctx, params)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+	// One pass over the DB-loaded cache (no device call). A failed read is a
+	// 500, as in DeviceCards: htmx then keeps the previous DOM instead of
+	// swapping in an empty (but valid-looking) page.
+	var allDevices []*myhome.Device
+	if h.db != nil {
+		var err error
+		allDevices, err = h.db.GetAllDevices(h.ctx)
+		if err != nil {
+			h.log.Error(err, "RoomsList: failed to get devices")
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+	}
+	// Build, sort and enrich the flat list once (pool.snapshot is a single
+	// in-memory call), then group: each device goes to its room, or to
+	// Unassigned when it has none or names an unknown room.
+	flat := make([]DeviceView, 0, len(allDevices))
+	roomOf := make([]string, 0, len(allDevices))
+	for _, d := range allDevices {
+		flat = append(flat, DeviceToView(h.ctx, d))
+		roomOf = append(roomOf, d.RoomId)
+	}
+	order := make([]int, len(flat))
+	for i := range order {
+		order[i] = i
+	}
+	sort.Slice(order, func(i, j int) bool {
+		return strings.ToLower(flat[order[i]].Name) < strings.ToLower(flat[order[j]].Name)
+	})
+	sorted := make([]DeviceView, len(flat))
+	sortedRoom := make([]string, len(flat))
+	for i, k := range order {
+		sorted[i], sortedRoom[i] = flat[k], roomOf[k]
+	}
+	applyPoolStatus(h.ctx, sorted)
+	byRoom := make(map[string][]DeviceView, len(roomMap))
+	var unassigned []DeviceView
+	for i, dv := range sorted {
+		if _, known := roomMap[sortedRoom[i]]; known && sortedRoom[i] != "" {
+			byRoom[sortedRoom[i]] = append(byRoom[sortedRoom[i]], dv)
+		} else {
+			unassigned = append(unassigned, dv)
+		}
 	}
 
-	tmpl := template.Must(template.New("rooms-list").Parse(roomsListTemplate))
+	views := make([]RoomView, 0, len(roomMap))
+	for _, rc := range roomMap {
+		kinds := make([]string, len(rc.Kinds))
+		for i, k := range rc.Kinds {
+			kinds[i] = string(k)
+		}
+
+		devViews := byRoom[rc.RoomID]
+
+		slots := h.roomAgenda(rc.RoomID)
+		inBusy, nextLabel := agendaStatus(slots)
+
+		views = append(views, RoomView{
+			ID:          rc.RoomID,
+			Name:        rc.Name,
+			Kinds:       kinds,
+			Levels:      rc.Levels,
+			ICalURL:     rc.ICalURL,
+			Devices:     devViews,
+			AgendaSlots: slots,
+			AgendaNow:   inBusy,
+			AgendaNext:  nextLabel,
+			Clean:       h.roomCleanView(rc.RoomID, rc.Name, "", "", true),
+		})
+	}
+
+	sort.Slice(views, func(i, j int) bool {
+		return views[i].Name < views[j].Name
+	})
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := tmpl.Execute(w, res); err != nil {
+	if roomsDisabled {
+		fmt.Fprint(w, `<div class="column is-12" data-rooms-disabled><p class="has-text-grey">Rooms are not enabled on this daemon.</p></div>`)
+	}
+	data := struct {
+		Rooms      []RoomView
+		Unassigned []DeviceView
+		Disabled   bool
+	}{views, unassigned, roomsDisabled}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := roomsTmpl.ExecuteTemplate(w, "rooms-list", data); err != nil {
 		h.log.Error(err, "failed to render rooms list")
 		http.Error(w, "render error", http.StatusInternalServerError)
 	}
@@ -226,9 +396,11 @@ func (h *HTMXHandler) SwitchButton(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Parse switch ID
-	var sid int
-	fmt.Sscanf(switchID, "%d", &sid)
+	sid, err := strconv.Atoi(switchID)
+	if err != nil {
+		http.Error(w, "switch_id must be a number", http.StatusBadRequest)
+		return
+	}
 
 	// Call switch.toggle RPC
 	mh, err := myhome.Methods(myhome.SwitchToggle)
@@ -237,12 +409,18 @@ func (h *HTMXHandler) SwitchButton(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	params := myhome.SwitchParams{
+	params := &myhome.SwitchParams{
 		Identifier: deviceID,
 		SwitchId:   sid,
 	}
 
-	res, err := mh.ActionE(h.ctx, params)
+	// The daemon context carries the logger and values the handler needs; the
+	// request's cancellation (a closed browser) is layered on top of it.
+	ctx, cancel := context.WithCancel(h.ctx)
+	defer cancel()
+	defer context.AfterFunc(r.Context(), cancel)()
+
+	res, err := mh.ActionE(ctx, params)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -254,17 +432,15 @@ func (h *HTMXHandler) SwitchButton(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Render switch button HTML
-	tmpl := template.Must(template.New("switch-button").Parse(switchButtonTemplate))
-
-	data := map[string]interface{}{
-		"DeviceID": deviceID,
-		"SwitchID": switchID,
-		"On":       result.On,
-	}
-
+	// Render the round button with the logical state after polarity.
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := tmpl.Execute(w, data); err != nil {
+	if err := deviceRowTmpl.ExecuteTemplate(w, "power", powerView{
+		DeviceID: deviceID,
+		SwitchID: sid,
+		Label:    r.FormValue("label"),
+		Known:    true,
+		On:       result.On,
+	}); err != nil {
 		h.log.Error(err, "failed to render switch button")
 		http.Error(w, "render error", http.StatusInternalServerError)
 	}
@@ -452,304 +628,73 @@ func (h *HTMXHandler) renderEventsRows(w http.ResponseWriter, r *http.Request, o
 	}
 }
 
-// cardTemplateFuncs returns the template.FuncMap shared by deviceCardsTemplate
-// and deviceCardTemplate. isActive/turnoverText exist because html/template
-// does not auto-dereference *bool/*float64 fields for {{if}} or {{printf}} —
-// a non-nil pointer is always "truthy" regardless of the value it points to,
-// and printf on a pointer prints its address, not the pointed-to value.
-func cardTemplateFuncs() template.FuncMap {
-	return template.FuncMap{
-		"lower": strings.ToLower,
-		"isActive": func(b *bool) bool {
-			return b != nil && *b
-		},
-		"turnoverText": func(achieved, target *float64) string {
-			if achieved == nil || target == nil {
-				return ""
-			}
-			return fmt.Sprintf("%.1f/%.1f x/day", *achieved, *target)
-		},
-		"f1": func(f *float64) string {
-			if f == nil {
-				return ""
-			}
-			return fmt.Sprintf("%.1f", *f)
-		},
-	}
-}
-
-const deviceCardsTemplate = `
-{{range .}}
-{{ $deviceId := .Id }}
-<div class="column is-4-desktop is-6-tablet" data-device-name="{{.Name | lower}}">
-  <div class="card" id="device-{{.Id}}">
-    <div class="card-content">
-      <p class="title is-5">
-        {{if .DeviceTypeEmoji}}{{.DeviceTypeEmoji}} {{end}}
-        <span id="device-{{.Id}}-name">{{.Name}}</span>
-        {{if .HasTemperatureSensor}}
-          {{if .Temperature}}
-            <span class="tag is-info ml-2" id="sensor-{{.Id}}-temperature">{{f1 .Temperature}}°C</span>
-          {{else}}
-            <span class="tag is-light ml-2" id="sensor-{{.Id}}-temperature">--°C</span>
-          {{end}}
-        {{end}}
-        
-        {{range $switchId, $switch := .Switches}}
-          <div class="level" id="switch-{{$deviceId}}-{{$switchId}}">
-            <button class="button is-rounded {{if $switch.On}}is-info is-active{{else}}is-light{{end}}" 
-                    id="btn-switch-{{$deviceId}}-{{$switchId}}"
-                    @click="toggleSwitch('{{$deviceId}}', '{{$switchId}}')"
-                    title="Toggle switch">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" id="btn-switch-{{$deviceId}}-{{$switchId}}-shape">
-                {{if $switch.On}}
-                <rect x="1" y="5" width="22" height="14" rx="7" ry="7"></rect>
-                <circle cx="16" cy="12" r="3"></circle>
-                {{else}}
-                <rect x="1" y="5" width="22" height="14" rx="7" ry="7"></rect>
-                <circle cx="8" cy="12" r="3"></circle>
-                {{end}}
-              </svg>
-            </button>
-            <span class="level-item">{{$switch.Name}}</span>
-          </div>
-        {{end}}
-        
-        {{if .HasHumiditySensor}}
-          {{if .Humidity}}
-            <span class="tag is-info ml-2" id="sensor-{{.Id}}-humidity">{{f1 .Humidity}}%</span>
-          {{else}}
-            <span class="tag is-light ml-2" id="sensor-{{.Id}}-humidity">--%</span>
-          {{end}}
-        {{end}}
-        {{if .HasDoorSensor}}
-          {{if ne .DoorOpened nil}}
-            {{if .DoorOpened}}
-              <span class="tag is-warning ml-2" id="door-{{.Id}}">
-                <svg class="door-icon" viewBox="0 0 24 24" fill="currentColor" xmlns="http://www.w3.org/2000/svg">
-                  <path d="M3 21V3h12l6 6v12H3zm2-2h14V9.828L14.172 5H5v14zm9-6h2v2h-2v-2z"/>
-                </svg>
-                Open
-              </span>
-            {{else}}
-              <span class="tag is-success ml-2" id="door-{{.Id}}">
-                <svg class="door-icon" viewBox="0 0 24 24" fill="currentColor" xmlns="http://www.w3.org/2000/svg">
-                  <path d="M3 21V3h12v18H3zm2-2h8V5H5v14zm9-6h2v2h-2v-2z"/>
-                </svg>
-                Closed
-              </span>
-            {{end}}
-          {{else}}
-            <span class="tag is-light ml-2" id="door-{{.Id}}">
-              <svg class="door-icon" viewBox="0 0 24 24" fill="currentColor" xmlns="http://www.w3.org/2000/svg">
-                <path d="M3 21V3h12v18H3zm2-2h8V5H5v14zm9-6h2v2h-2v-2z"/>
-              </svg>
-              --
-            </span>
-          {{end}}
-        {{end}}
-        {{if .IsPoolPump}}
-          {{if isActive .WaterSupplyActive}}
-            <span class="tag is-warning ml-2" id="water-supply-{{.Id}}" title="Water supply active, pump paused">💧 Paused</span>
-          {{else}}
-            <span class="tag is-success ml-2" id="water-supply-{{.Id}}" title="Water supply OK">💧 OK</span>
-          {{end}}
-          <span class="tag is-light ml-2" id="turnover-{{.Id}}" title="Filtration turnover today">🔄 {{turnoverText .TurnoverAchieved .TurnoverTarget}}</span>
-        {{end}}
-      </p>
-      <p class="subtitle is-7 has-text-grey">{{.Manufacturer}} · {{.Id}}</p>
-      <div class="buttons mt-3">
-        {{if .HasWebUI}}
-          <a class="button is-link is-small" href="/devices/{{.LinkToken}}/" target="_blank" rel="noopener noreferrer" title="Open device web interface">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="12" r="10"></circle>
-              <line x1="2" y1="12" x2="22" y2="12"></line>
-              <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
-            </svg>
-          </a>
-        {{end}}
-        {{if .IsRefreshable}}
-        <button class="button is-warning is-small" 
-                id="btn-refresh-{{.Id}}"
-                @click="refreshDevice('{{.Id}}')"
-                title="Refresh device">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <polyline points="23 4 23 10 17 10"></polyline>
-            <polyline points="1 20 1 14 7 14"></polyline>
-            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
-          </svg>
-        </button>
-        {{end}}
-        <button class="button is-success is-small" 
-                @click="$dispatch('open-setup-modal', {deviceId: '{{.Id}}'})"
-                title="Setup device">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"></path>
-          </svg>
-        </button>
-        {{if .HasHeaterScript}}
-        <button class="button is-danger is-small" 
-                @click="$dispatch('open-heater-modal', {deviceId: '{{.Id}}'})"
-                title="Heater Configuration">🔥</button>
-        {{end}}
-      </div>
-    </div>
-  </div>
-</div>
-{{end}}
-`
-
-const deviceCardTemplate = `
-<div class="column is-4-desktop is-6-tablet" data-device-name="{{.Name | lower}}">
-  <div class="card" id="device-{{.Id}}">
-    <div class="card-content">
-      <p class="title is-5">
-        {{if .DeviceTypeEmoji}}{{.DeviceTypeEmoji}} {{end}}
-        <span id="device-{{.Id}}-name">{{.Name}}</span>
-        {{if .HasTemperatureSensor}}
-          {{if .Temperature}}
-            <span class="tag is-info ml-2" id="sensor-{{.Id}}-temperature">{{f1 .Temperature}}°C</span>
-          {{else}}
-            <span class="tag is-light ml-2" id="sensor-{{.Id}}-temperature">--°C</span>
-          {{end}}
-        {{end}}
-        
-        {{range $switchId, $switch := .Switches}}
-          <div class="level" id="switch-{{$.Id}}-{{$switchId}}">
-            <button class="button is-rounded {{if $switch.On}}is-info is-active{{else}}is-light{{end}}" 
-                    id="btn-switch-{{$.Id}}-{{$switchId}}"
-                    @click="toggleSwitch('{{$.Id}}', '{{$switchId}}')"
-                    title="Toggle switch">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" id="btn-switch-{{$.Id}}-{{$switchId}}-shape">
-                {{if $switch.On}}
-                <rect x="1" y="5" width="22" height="14" rx="7" ry="7"></rect>
-                <circle cx="16" cy="12" r="3"></circle>
-                {{else}}
-                <rect x="1" y="5" width="22" height="14" rx="7" ry="7"></rect>
-                <circle cx="8" cy="12" r="3"></circle>
-                {{end}}
-              </svg>
-            </button>
-            <span class="level-item">{{$switch.Name}}</span>
-          </div>
-        {{end}}
-        
-        {{if .HasHumiditySensor}}
-          {{if .Humidity}}
-            <span class="tag is-info ml-2" id="sensor-{{.Id}}-humidity">{{f1 .Humidity}}%</span>
-          {{else}}
-            <span class="tag is-light ml-2" id="sensor-{{.Id}}-humidity">--%</span>
-          {{end}}
-        {{end}}
-        {{if .HasDoorSensor}}
-          {{if ne .DoorOpened nil}}
-            {{if .DoorOpened}}
-              <span class="tag is-warning ml-2" id="door-{{.Id}}">
-                <svg class="door-icon" viewBox="0 0 24 24" fill="currentColor" xmlns="http://www.w3.org/2000/svg">
-                  <path d="M3 21V3h12l6 6v12H3zm2-2h14V9.828L14.172 5H5v14zm9-6h2v2h-2v-2z"/>
-                </svg>
-                Open
-              </span>
-            {{else}}
-              <span class="tag is-success ml-2" id="door-{{.Id}}">
-                <svg class="door-icon" viewBox="0 0 24 24" fill="currentColor" xmlns="http://www.w3.org/2000/svg">
-                  <path d="M3 21V3h12v18H3zm2-2h8V5H5v14zm9-6h2v2h-2v-2z"/>
-                </svg>
-                Closed
-              </span>
-            {{end}}
-          {{else}}
-            <span class="tag is-light ml-2" id="door-{{.Id}}">
-              <svg class="door-icon" viewBox="0 0 24 24" fill="currentColor" xmlns="http://www.w3.org/2000/svg">
-                <path d="M3 21V3h12v18H3zm2-2h8V5H5v14zm9-6h2v2h-2v-2z"/>
-              </svg>
-              --
-            </span>
-          {{end}}
-        {{end}}
-        {{if .IsPoolPump}}
-          {{if isActive .WaterSupplyActive}}
-            <span class="tag is-warning ml-2" id="water-supply-{{.Id}}" title="Water supply active, pump paused">💧 Paused</span>
-          {{else}}
-            <span class="tag is-success ml-2" id="water-supply-{{.Id}}" title="Water supply OK">💧 OK</span>
-          {{end}}
-          <span class="tag is-light ml-2" id="turnover-{{.Id}}" title="Filtration turnover today">🔄 {{turnoverText .TurnoverAchieved .TurnoverTarget}}</span>
-        {{end}}
-      </p>
-      <p class="subtitle is-7 has-text-grey">{{.Manufacturer}} · {{.Id}}</p>
-      <div class="buttons mt-3">
-        {{if .HasWebUI}}
-          <a class="button is-link is-small" href="/devices/{{.LinkToken}}/" target="_blank" rel="noopener noreferrer" title="Open device web interface">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="12" r="10"></circle>
-              <line x1="2" y1="12" x2="22" y2="12"></line>
-              <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
-            </svg>
-          </a>
-        {{end}}
-        {{if .IsRefreshable}}
-        <button class="button is-warning is-small" 
-                id="btn-refresh-{{.Id}}"
-                @click="refreshDevice('{{.Id}}')"
-                title="Refresh device">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <polyline points="23 4 23 10 17 10"></polyline>
-            <polyline points="1 20 1 14 7 14"></polyline>
-            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
-          </svg>
-        </button>
-        {{end}}
-        <button class="button is-success is-small" 
-                @click="$dispatch('open-setup-modal', {deviceId: '{{.Id}}'})"
-                title="Setup device">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"></path>
-          </svg>
-        </button>
-        {{if .HasHeaterScript}}
-        <button class="button is-danger is-small" 
-                @click="$dispatch('open-heater-modal', {deviceId: '{{.Id}}'})"
-                title="Heater Configuration">🔥</button>
-        {{end}}
-      </div>
-    </div>
-  </div>
-</div>
-`
-
-const roomsListTemplate = `
-{{$rooms := .}}
-{{if $rooms}}
-  {{range $roomId, $room := $rooms}}
-    <div class="column is-4">
-      <div class="box">
-        <div class="level mb-2">
-          <div class="level-left"><strong>{{if $room.Name}}{{$room.Name}}{{else}}{{$roomId}}{{end}}</strong></div>
-          <div class="level-right">
-            <button class="button is-small is-info is-outlined mr-1" 
-                    @click="$dispatch('edit-room', {roomId: '{{$roomId}}'})"
-                    title="Edit">✏️</button>
-            <button class="button is-small is-danger is-outlined" 
-                    @click="$dispatch('delete-room', {roomId: '{{$roomId}}', roomName: '{{if $room.Name}}{{$room.Name}}{{else}}{{$roomId}}{{end}}'})"
-                    title="Delete">🗑️</button>
+const roomsListTemplate = `{{define "rooms-list"}}
+{{if .Rooms}}
+  {{range .Rooms}}
+  <div class="column is-4-desktop is-6-tablet">
+    <div class="box">
+      <div class="level mb-2">
+        <div class="level-left">
+          <div>
+            <button type="button" class="button is-ghost mh-room-open" data-room-id="{{.ID}}" @click="showRoom($el.dataset.roomId)"><strong>{{if .Name}}{{.Name}}{{else}}{{.ID}}{{end}}</strong></button>
+            {{if .ICalURL}}<span class="ml-1" title="iCal agenda configured">📅</span>{{end}}
+            <p class="is-size-7 has-text-grey">{{.ID}}</p>
           </div>
         </div>
-        <p class="is-size-7 has-text-grey">ID: {{$roomId}}</p>
-        {{if $room.Kinds}}
-          <p class="is-size-7">Types: {{range $i, $k := $room.Kinds}}{{if $i}}, {{end}}{{$k}}{{end}}</p>
-        {{end}}
-        {{if $room.Levels}}
-          <p class="is-size-7">Levels: 
-            {{range $k, $v := $room.Levels}}{{$k}}: {{$v}}°C {{end}}
-          </p>
-        {{end}}
+        <div class="level-right">
+          <button class="button is-small is-ghost mr-1 mh-room-btn"
+                  @click="$dispatch('edit-room', {roomId: '{{.ID}}'})"
+                  title="Edit">✏️</button>
+          <button class="button is-small is-ghost mh-room-btn"
+                  @click="$dispatch('delete-room', {roomId: '{{.ID}}', roomName: '{{if .Name}}{{.Name}}{{else}}{{.ID}}{{end}}'})"
+                  title="Delete">🗑️</button>
+        </div>
       </div>
+
+      {{if .Kinds}}
+      <div class="tags mb-2">
+        {{range .Kinds}}<span class="tag {{kindColor .}}">{{.}}</span>{{end}}
+      </div>
+      {{end}}
+
+      {{if .Levels}}
+      <p class="is-size-7 mb-2">
+        {{with index .Levels "eco"}}eco {{printf "%.0f" .}}°C{{end}}
+        {{with index .Levels "comfort"}} · comfort {{printf "%.0f" .}}°C{{end}}
+        {{with index .Levels "away"}} · away {{printf "%.0f" .}}°C{{end}}
+      </p>
+      {{end}}
+
+      {{if .AgendaSlots}}
+      <p class="is-size-7 mb-2">
+        {{if .AgendaNow}}<span class="tag is-success is-light">busy now</span>{{else}}<span class="tag is-light">free now</span>{{end}}
+        {{if .AgendaNext}}<span class="has-text-grey ml-1">{{.AgendaNext}}</span>{{end}}
+      </p>
+      {{end}}
+
+      {{template "room-clean-card" .Clean}}
+
+      {{if .Devices}}
+      <div class="mt-2 mh-grid">{{template "devices" .Devices}}</div>
+      {{else}}
+      <p class="is-size-7 has-text-grey mt-2">No devices</p>
+      {{end}}
     </div>
-  {{end}}
-{{else}}
-  <div class="column is-12">
-    <p class="has-text-grey">No rooms configured yet.</p>
   </div>
+  {{end}}
+{{else if and (not .Unassigned) (not .Disabled)}}
+  <div class="column is-12">
+    <p class="has-text-grey">No rooms configured yet. Click <strong>+ Add Room</strong> to create one.</p>
+  </div>
+{{end}}
+{{if .Unassigned}}
+  <div class="column is-12" data-unassigned>
+    <div class="box">
+      <strong>Unassigned</strong>
+      <div class="mt-2 mh-grid">{{template "devices" .Unassigned}}</div>
+    </div>
+  </div>
+{{end}}
 {{end}}
 `
 
@@ -774,23 +719,4 @@ const accountsPanelTemplate = `
   <p class="has-text-grey">No accounts tracked yet.</p>
 </div>
 {{end}}
-`
-
-const switchButtonTemplate = `
-<button class="button is-rounded {{if .On}}is-info is-active{{else}}is-light{{end}}" 
-        hx-post="/htmx/switch/toggle"
-        hx-vals='{"device_id": "{{.DeviceID}}", "switch_id": "{{.SwitchID}}"}'
-        hx-target="this"
-        hx-swap="outerHTML"
-        title="Toggle switch">
-  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-    {{if .On}}
-    <rect x="1" y="5" width="22" height="14" rx="7" ry="7"></rect>
-    <circle cx="16" cy="12" r="3"></circle>
-    {{else}}
-    <rect x="1" y="5" width="22" height="14" rx="7" ry="7"></rect>
-    <circle cx="8" cy="12" r="3"></circle>
-    {{end}}
-  </svg>
-</button>
 `

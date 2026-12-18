@@ -2,6 +2,7 @@ package mqtt
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -104,6 +105,36 @@ type client struct {
 }
 
 const BROKER_DEFAULT_NAME = "mqtt"
+
+// Will is an MQTT last-will: a message the broker publishes on the client's
+// behalf when the connection is lost without a clean DISCONNECT.
+type Will struct {
+	Topic    string
+	Payload  []byte
+	QoS      byte
+	Retained bool
+}
+
+// SetWill configures the last-will of the process-wide MQTT client. It must be
+// called before the client is created (before GetClientE / NewClientE): the
+// connect options are fixed at creation, and an error is returned otherwise.
+// The will is carried in the CONNECT packet, so it is re-registered with the
+// broker on every (re)connect. Without a call, no will is set (default).
+func SetWill(w Will) error {
+	if w.Topic == "" {
+		return errors.New("mqtt: will topic must not be empty")
+	}
+	if w.QoS > 2 {
+		return fmt.Errorf("mqtt: invalid will QoS %d", w.QoS)
+	}
+	mutex.Lock()
+	defer mutex.Unlock()
+	if theClient != nil {
+		return errors.New("mqtt: SetWill must be called before the client is created")
+	}
+	mqttOps.SetBinaryWill(w.Topic, append([]byte(nil), w.Payload...), w.QoS, w.Retained)
+	return nil
+}
 
 var mqttBroker string = BROKER_DEFAULT_NAME
 
@@ -628,14 +659,23 @@ func (c *client) Publish(ctx context.Context, topic string, msg []byte, qos byte
 	}
 
 	token := c.mqtt.Publish(topic, byte(qos), retained, msg)
-	if token.WaitTimeout(c.timeout) {
-		c.log.Info("Published", "to topic", topic, "payload", string(msg))
-		return nil
-	} else {
-		c.log.Error(token.Error(), "Failed to publish", "to topic", topic, "payload", string(msg))
-		return token.Error()
+	if !token.WaitTimeout(c.timeout) {
+		// The token has not completed, so token.Error() is nil: report the timeout explicitly, or a
+		// caller would take an undelivered message for a delivered one.
+		err := fmt.Errorf("%w: topic %s after %s", ErrPublishTimeout, topic, c.timeout)
+		c.log.Error(err, "Failed to publish", "to topic", topic, "payload", string(msg))
+		return err
 	}
+	if err := token.Error(); err != nil { // completed, but the broker or the link refused it
+		c.log.Error(err, "Failed to publish", "to topic", topic, "payload", string(msg))
+		return err
+	}
+	c.log.Info("Published", "to topic", topic, "payload", string(msg))
+	return nil
 }
+
+// ErrPublishTimeout is returned (wrapped) by Publish when the broker did not acknowledge in time.
+var ErrPublishTimeout = errors.New("mqtt: publish not acknowledged")
 
 func (c *client) Subscribe(ctx context.Context, topic string, qlen uint, subscriberName string) (<-chan []byte, error) {
 	c.log.Info("Subscribe", "topic", topic, "qlen", qlen, "subscriber", subscriberName)

@@ -39,6 +39,10 @@ asking:
 2026-08-30 for script experiments: upload, start, stop and delete scripts, and write KVS under the
 script's own prefix.
 
+**Reboot at any time.** Granted by the maintainer (2026-11-29): `development` may be rebooted at any
+hour, to take `mem_peak` measurements or for any other study. It is not wired to any light or
+actuator, so a reboot has no physical consequence. This grant does not extend to any other device.
+
 **Restoration is a hard obligation.** Its baseline is `watchdog.js` (id 1) **running**,
 `myhome-link.js` (id 2) **loaded and stopped**, `pool-pump.js` (id 3) **running**. Put it back
 exactly, delete every probe script and every KVS key you added, and verify with `script list` before
@@ -59,6 +63,12 @@ one and it is production.
 
 **Not authorized:** any other device; network, MQTT or firmware configuration; unmasking
 `myhome-update.timer`; the pool's physical safety interlocks.
+
+Switch component config (`Switch.SetConfig`) is **not** a standing authorization. One recorded
+exception: on 2026-12-06 the maintainer instructed `filtration-hiver` `switch:0` to be set to
+`in_mode: detached` (no external switch is wired; only the reset button acts as an input). The
+firmware rejects `detached` with `initial_state: match_input` (-103), so `initial_state` was set to
+`off` in the same call; the before-state was `follow` / `match_input` (#938).
 
 Anything not on this list needs the maintainer's go-ahead. Ask before acting, not after.
 
@@ -215,17 +225,19 @@ says nothing about whether the script will start on a Pro1.
 
 ## If you are a sub-agent
 
-`make test` is slow here — `internal/shelly/scripts` alone takes ~183 s, a full run several minutes —
-which tempts agents into `run_in_background: true`. **Do not do this if you are a sub-agent.**
-Observed in 4 of 8 agent runs (#432): the agent backgrounds the test, ends its turn to wait for the
-completion notification, and never resumes. Its work is left **uncommitted** and its report,
-measurements and caveats are lost — even though the tests passed.
+`make test` is slow here, and the full suite now outlives the 600 s foreground `Bash` cap, so a
+foreground run kills the agent mid-run. CLAUDE.md ("The suite now outlives a foreground command",
+"Running tests in a sub-agent") is authoritative. The opposite mistake is just as fatal (#432,
+observed in 4 of 8 agent runs): backgrounding the run and **ending the turn** to wait for the
+notification. The agent never resumes, its work is left **uncommitted** and its report,
+measurements and caveats are lost, even though the tests passed.
 
 1. **Commit your work BEFORE running the full test suite.** Then a stall costs you the report, never
    the code.
-2. **Run `make test` in the foreground** with a generous timeout. Use `go test ./path/...` on a single
-   package for fast iteration and save the full run for the end.
-3. **Do not end your turn waiting on a background task.**
+2. **Never run `make test` in the foreground.** Start it with `run_in_background` writing to a file
+   and poll that file with separate, short `Bash` calls within the same turn. Use
+   `go test ./path/...` on a single package for fast iteration and save the full run for the end.
+3. **Never end your turn while the run is in progress.**
 
 If you are the **coordinating** agent and a sub-agent reports "waiting for the background test run",
 treat it as finished: review its worktree (`git -C <worktree> status` / `diff`), run the verification

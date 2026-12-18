@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -21,6 +22,11 @@ import (
 // strictly below this; see the "// NN chars ✓" comments this generator
 // replaces in PoolKVSKeys (internal/myhome/shelly/script/pool.go, pre-#439).
 const defaultMaxKVSKeyLen = 42
+
+// maxKVSValueLen is the Shelly KVS value length ceiling used for the packed
+// value: the lower of the two figures in the Shelly docs (253 and 255); not
+// verified on a device. See docs/pool-pump-config-merge-864.md.
+const maxKVSValueLen = 253
 
 // Field describes one CONFIG_SCHEMA entry: a single named, KVS-backed,
 // typed configuration value with a default.
@@ -44,6 +50,10 @@ type Field struct {
 	// Required marks fields that must resolve to a non-null value (KVS or
 	// default) or the script refuses to start.
 	Required bool `json:"required,omitempty"`
+	// NoPack keeps a runtime field out of the packed value (only meaningful
+	// when the schema sets packedKey). It stays its own KVS key, e.g. "speed",
+	// which the CLI writes at run time and other devices read.
+	NoPack bool `json:"noPack,omitempty"`
 	// GoConst, when true, emits a `DefaultXxx` Go constant for this field.
 	// Not every field has one today (e.g. preferredDeviceId has no default
 	// worth naming), so this defaults to false to match current behaviour.
@@ -79,6 +89,17 @@ type Schema struct {
 	KVSKeysVar string `json:"kvsKeysVar"`
 	// MaxKVSKeyLen overrides the default 42-char Shelly KVS key ceiling.
 	MaxKVSKeyLen int `json:"maxKvsKeyLen,omitempty"`
+	// PackedKey, when set (e.g. "config"), opts the schema in to the packed
+	// layout (#864): one KVS value, "script/<name>/<packedKey>", holding a
+	// versioned comma-separated list of every runtime field that is neither
+	// cliOnly nor noPack. The JS block then becomes a CONFIG defaults literal
+	// plus two name strings instead of CONFIG_SCHEMA. Empty (the default, and
+	// garden's case) generates exactly what it did before #864.
+	PackedKey string `json:"packedKey,omitempty"`
+	// PackVersion is the first element of the packed value. Appending a field
+	// is detected by the element count; removing or reordering fields must
+	// bump it (pinned by a test).
+	PackVersion int `json:"packVersion,omitempty"`
 	// Fields are the CONFIG_SCHEMA entries, in declaration order.
 	Fields []Field `json:"fields"`
 	// ZoneFields, if present, are garden.js's ZONE_KEY_SPECS entries.
@@ -140,6 +161,9 @@ func (s *Schema) Validate() error {
 				f.Name, s.KVSPrefix, f.Key, total, s.MaxKVSKeyLen)
 		}
 	}
+	if err := s.validatePacked(); err != nil {
+		return err
+	}
 	if len(s.ZoneFields) > 0 && s.ZoneFieldKeysVar == "" {
 		return fmt.Errorf("schema: \"zoneFieldKeysVar\" is required when \"zoneFields\" is set")
 	}
@@ -162,6 +186,108 @@ func (s *Schema) Validate() error {
 			return fmt.Errorf("zoneField %q: KVS key %q%q%q is %d chars, must be < %d",
 				zf.Field, s.KVSPrefix, zoneInfix, zf.Key, total, s.MaxKVSKeyLen)
 		}
+	}
+	return nil
+}
+
+// Packed reports whether the schema opted in to the packed layout.
+func (s *Schema) Packed() bool { return s.PackedKey != "" }
+
+// PackedFields returns the fields that go in the packed value, in schema
+// order: runtime fields (not cliOnly) that are not noPack. Nil when the
+// schema is not packed.
+func (s *Schema) PackedFields() []Field {
+	if !s.Packed() {
+		return nil
+	}
+	var out []Field
+	for _, f := range s.Fields {
+		if !f.CliOnly && !f.NoPack {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// RuntimeFields returns every field the script reads at run time (not
+// cliOnly), in schema order.
+func (s *Schema) RuntimeFields() []Field {
+	var out []Field
+	for _, f := range s.Fields {
+		if !f.CliOnly {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// LoadOrderFields returns the runtime fields in the order the script reads
+// them: the packed fields first (schema order, which is the order of the
+// packed value), then the noPack fields. The first len(PackedFields()) names
+// are therefore exactly the packed value's elements 1..N.
+func (s *Schema) LoadOrderFields() []Field {
+	out := s.PackedFields()
+	for _, f := range s.RuntimeFields() {
+		if f.NoPack {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// PackedDefault renders the packed value built from the schema defaults
+// (version first, then each default as the CLI would write it).
+func (s *Schema) PackedDefault() string {
+	parts := []string{strconv.Itoa(s.PackVersion)}
+	for _, f := range s.PackedFields() {
+		lit, _ := jsLiteral(f)
+		parts = append(parts, lit)
+	}
+	return strings.Join(parts, ",")
+}
+
+func (s *Schema) validatePacked() error {
+	if !s.Packed() {
+		if s.PackVersion != 0 {
+			return fmt.Errorf("schema: \"packVersion\" is set without \"packedKey\"")
+		}
+		for _, f := range s.Fields {
+			if f.NoPack {
+				return fmt.Errorf("field %q: \"noPack\" is set but the schema has no \"packedKey\"", f.Name)
+			}
+		}
+		return nil
+	}
+	if s.PackVersion < 1 {
+		return fmt.Errorf("schema: \"packVersion\" must be >= 1 when \"packedKey\" is set")
+	}
+	if total := len(s.KVSPrefix) + len(s.PackedKey); total >= s.MaxKVSKeyLen {
+		return fmt.Errorf("packedKey %q%q is %d chars, must be < %d (Shelly KVS key limit)",
+			s.KVSPrefix, s.PackedKey, total, s.MaxKVSKeyLen)
+	}
+	for _, f := range s.Fields {
+		if f.Key == s.PackedKey {
+			return fmt.Errorf("packedKey %q collides with the key of field %q", s.PackedKey, f.Name)
+		}
+	}
+	packed := s.PackedFields()
+	if len(packed) == 0 {
+		return fmt.Errorf("schema: \"packedKey\" is set but no field is packable")
+	}
+	for _, f := range packed {
+		// The separator is ',': a string value could contain it, so the
+		// packed set is boolean and number only.
+		if f.Type == "string" {
+			return fmt.Errorf("field %q: string fields cannot be packed (the separator could appear in the value); set \"noPack\": true or \"cliOnly\": true", f.Name)
+		}
+		if _, err := jsLiteral(f); err != nil || f.Default == nil {
+			return fmt.Errorf("field %q: a packed field needs a non-null default", f.Name)
+		}
+	}
+	// Worst case that can be computed here: the defaults. The CLI side
+	// re-checks the real value at write time.
+	if n := len(s.PackedDefault()); n > maxKVSValueLen {
+		return fmt.Errorf("packed value of defaults is %d chars, must be <= %d (Shelly KVS value limit)", n, maxKVSValueLen)
 	}
 	return nil
 }

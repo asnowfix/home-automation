@@ -224,3 +224,33 @@ func TestCheckMobilePresence_LanCheckerError(t *testing.T) {
 		t.Error("LAN checker error should not update lastMobileSeen")
 	}
 }
+
+// The box reports a non-zero "alive" for offline hosts too (measured on the
+// NAS 2026-12-02), so an offline phone must not count, whatever its alive.
+func TestCheckMobilePresence_OfflineWithAliveIsNotSeen(t *testing.T) {
+	checker := &fakeLanChecker{hosts: []*sfr.LanHost{{Name: "MyIphone", Status: "offline", Alive: 248765}}}
+	svc, mc, cancel := newTestService(t, checker)
+	defer cancel()
+
+	svc.checkMobilePresence()
+
+	if svc.lastMobileSeen.Load() != 0 || len(mc.Published("myhome/occupancy")) != 0 {
+		t.Error("an offline phone with a non-zero alive counted as seen")
+	}
+}
+
+// An offline phone listed first must not hide an online one listed after it.
+func TestCheckMobilePresence_OnlineAfterOffline(t *testing.T) {
+	checker := &fakeLanChecker{hosts: []*sfr.LanHost{
+		{Name: "MyIphone", Status: "offline", Alive: 248765},
+		{Name: "OtherIphone", Status: "online", Alive: 248544},
+	}}
+	svc, _, cancel := newTestService(t, checker)
+	defer cancel()
+
+	svc.checkMobilePresence()
+
+	if svc.lastMobileSeen.Load() == 0 {
+		t.Error("the online phone was not seen")
+	}
+}

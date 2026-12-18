@@ -47,6 +47,7 @@ daemon:
   mqtt_watchdog_max_failures: 3
   mqtt_reconnect_interval: 2h
   mqtt_broker_client_log_interval: 2m
+  mqtt_broker_client_writes_pending: 0  # 0 = Mochi default (8192)
   reconcile_interval: 1h
   
   # MyHome Ports
@@ -55,6 +56,7 @@ daemon:
   # Service Enablement
   enable_gen1_proxy: false
   enable_occupancy_service: false
+  occupancy_away_after: 15m
   enable_temperature_service: false
   
   # Device Manager
@@ -120,6 +122,18 @@ daemon:
 - Flag: `--mqtt-broker-client-log-interval`
 - Env: `MYHOME_DAEMON_MQTT_BROKER_CLIENT_LOG_INTERVAL`
 
+**`mqtt.broker`** (advanced block, embedded broker only)
+- Maps onto Mochi's `Options` struct. Keys are matched to Go field names ignoring case and underscores, so the usual snake_case spelling works (`capabilities.maximum_client_writes_pending`, `sys_topic_resend_interval`, `inline_client`); the older all-lowercase spelling (`maximumclientwritespending`) keeps working.
+- A key that matches no field (typo, wrong nesting) is ignored but logged as a `WARNING: ignoring unknown key in mqtt.broker config` line naming the key. Nested keys are reported under the Go name of their parent, e.g. `mqtt.broker.Capabilities.maximum_client_writes_pnding`.
+- Example: `mqtt: { broker: { capabilities: { maximum_client_writes_pending: 8192 } } }`
+
+**`mqtt_broker_client_writes_pending`** (int, default: `0`)
+- Embedded broker only: how many outbound messages may be queued per connected client before the broker drops further ones (a dropped QoS 1 message is not retried). `0` means Mochi's default (8192; about 64 KB of queue per client). Negative values are rejected at startup.
+- A drop is logged at error level (the only level always shown), at most once per client per minute with a count, and the periodic client log (`mqtt_broker_client_log_interval`) shows the broker's `messages_dropped` total.
+- Precedence: a value greater than 0 here (flag, env or `daemon.*` key; flag wins over env/config) overrides `capabilities.maximum_client_writes_pending` of the advanced `mqtt.broker` block (see below for how its keys are matched). With `0`, the `mqtt.broker` block value is used if set, otherwise Mochi's default. A non-positive value in the `mqtt.broker` block is replaced by Mochi's default.
+- Flag: `--mqtt-broker-client-writes-pending`
+- Env: `MYHOME_DAEMON_MQTT_BROKER_CLIENT_WRITES_PENDING`
+
 **`reconcile_interval`** (duration, default: `1h`)
 - Interval for re-applying the canonical MQTT broker address, NTP server, and Matter-disabled setting to every known Gen2+ device, over HTTP. Self-healing safety net against config drift (e.g. a device ending up with the wrong MQTT broker). Never touches device name, WiFi, or scripts.
 - Set to `0` to disable
@@ -153,12 +167,27 @@ daemon:
 - Flag: `--enable-occupancy-service` / `--disable-occupancy-service`
 - Env: `MYHOME_DAEMON_ENABLE_OCCUPANCY_SERVICE`
 
+**`occupancy_away_after`** (duration, default: `15m`)
+- Time with no Shelly input change and no household phone seen on the LAN before the house is considered **away**
+- Published retained on `myhome/occupancy/away` (`{"away":bool,"reason":"input|mobile|timeout"}`) and recorded as `occupancy.away_changed` in `events.db`
+- Separate from the 12 h occupancy window used by the notice service; the robot vacuum records what its agenda would do on it (dry run, #917) and never starts on it yet
+- With no household phone configured, the house is never away
+- Set to `0` to disable the away signal
+- Flag: `--occupancy-away-after`
+- Env: `MYHOME_DAEMON_OCCUPANCY_AWAY_AFTER`
+
 **`enable_temperature_service`** (bool, default: auto)
 - Enable temperature scheduling service (port 8890)
 - Auto-enabled when using embedded broker
 - Requires `temperatures` section in config
 - Flag: `--enable-temperature-service` / `--disable-temperature-service`
 - Env: `MYHOME_DAEMON_ENABLE_TEMPERATURE_SERVICE`
+
+**`enable_electricity_service`** (bool, default: auto)
+- Enable the electricity pricing MQTT publisher (`myhome/electricity/status`)
+- Auto-enabled with device manager; publishes retained every 15 minutes
+- Flag: `--enable-electricity-service` / `--disable-electricity-service`
+- Env: `MYHOME_DAEMON_ENABLE_ELECTRICITY_SERVICE`
 
 #### Device Manager
 
@@ -174,6 +203,32 @@ daemon:
 - Empty = disabled
 - Flag: `--events-dir` or `-E`
 - Env: `MYHOME_DAEMON_EVENTS_DIR`
+
+## Metrics Store Configuration
+
+The metrics store (`metrics.db`) keeps device-health values over time, separate from the event log: `events.db` records what happened, `metrics.db` records values. Samples are buffered and written once a minute in one transaction. If the store cannot be opened, the daemon logs the error and runs without it; it never blocks startup or device control.
+
+### Example
+
+```yaml
+metrics_store:
+  db: metrics.db      # path to the metrics SQLite database
+  retention: 168h     # samples older than this are deleted (default 7 days)
+```
+
+### Options
+
+**`db`** (string, default: `metrics.db`)
+- Path to the metrics SQLite database file; a relative name is resolved against the working directory. The parent directory of an absolute path is created if missing
+- Flag: `--metrics-db`
+- Env: `MYHOME_METRICS_STORE_DB`
+
+**`retention`** (duration, default: `168h`)
+- How long samples are kept (7 days by default)
+- Purge runs at startup and then hourly, deleting one hour of data per statement
+- Set to `0` to disable purging
+- Flag: `--metrics-retention`
+- Env: `MYHOME_METRICS_STORE_RETENTION`
 
 ## Events Configuration
 
@@ -439,6 +494,8 @@ Examples:
 
 **Note**: Nested keys use underscores, not dots.
 
+**Credentials on the Debian package**: `dpkg-reconfigure myhome` (or an install/upgrade from a terminal) prompts for the secrets stored in `/var/lib/myhome/.env`; answering a password prompt with a blank keeps the current value. To clear a secret, clear its email/username/From address (Beem, SFR, SMTP, robot BLID, iRobot account), which disables that integration and drops its password. The SMTP password is optional: with a From address and no stored password, an empty answer is accepted (a relay that needs no login); the other passwords are required until set.
+
 ## Validation
 
 The daemon validates configuration on startup:
@@ -524,6 +581,81 @@ Or use flag:
 myhome daemon run --enable-temperature-service
 ```
 
+## Electricity Pricing Configuration
+
+Controls the electricity pricing publisher. The publisher broadcasts a retained MQTT message to
+`myhome/electricity/status` every 15 minutes so heater scripts can decide whether to run.
+
+### `Pricer` interface
+
+Electricity pricing is implemented behind a `Pricer` interface with two methods:
+
+- `IsCheapNow(ctx, horizonHours int) bool` — returns `true` if electricity is cheap right now **or** will be cheap within the next `horizonHours` hours (used by heater scripts for pre-heating decisions).
+- `UntilEpoch(now time.Time) int64` — returns the Unix timestamp when the current period (cheap or expensive) ends. If multiple windows overlap, returns the earliest end time.
+
+The current implementation is `MultiIntervalPricer`: one or more fixed daily time windows. See below for ENEDIS-specific mapping.
+
+### Configuration key (`electricity.*`)
+
+**`cheap_intervals`** (string, default: `"23:15-07:15"`)
+- One or more cheap electricity windows in `HH:MM-HH:MM` format, comma-separated
+- Each window may cross midnight (e.g., `23:15-07:15`)
+- Flag: `--cheap-electricity=HH:MM-HH:MM[,HH:MM-HH:MM]`
+- Env: `MYHOME_ELECTRICITY_CHEAP_INTERVALS`
+
+### Example
+
+Single window (ENEDIS Heures Creuses — see below):
+
+```yaml
+electricity:
+  cheap_intervals: "23:15-07:15"
+```
+
+Two windows (night tariff + midday surplus):
+
+```yaml
+electricity:
+  cheap_intervals: "23:15-07:15,12:00-14:00"
+```
+
+Or via flag:
+
+```bash
+myhome daemon run --cheap-electricity=23:15-07:15
+myhome daemon run --cheap-electricity=23:15-07:15,12:00-14:00
+```
+
+### ENEDIS tariff mapping (France)
+
+**Heures Creuses** (off-peak hours contract) — configurable static windows, typically:
+
+```yaml
+electricity:
+  cheap_intervals: "22:00-06:00"  # adjust to your meter's programmed window
+```
+
+**Tempo contract** (Blue/White/Red day types with a published next-day colour API) requires a dynamic implementation that calls the ENEDIS API. This is not yet implemented — tracked in [#236](https://github.com/asnowfix/home-automation/issues/236).
+
+### MQTT payload
+
+Topic: `myhome/electricity/status` (retained, QoS 1)
+
+```json
+{"cheap": true, "until_epoch": 1234567890}
+```
+
+- `cheap`: `true` if the current time is within any cheap window
+- `until_epoch`: Unix timestamp when the current period (cheap or expensive) ends
+
+## Weather Forecast Configuration
+
+The daemon fetches hourly temperature forecasts from [Open-Meteo](https://open-meteo.com/) (no API key required) every 6 hours and publishes a 4-slot distilled payload to MQTT. Device scripts subscribe and use the data to decide whether to pre-heat.
+
+| Key | Env var | Flag | Default | Description |
+|-----|---------|------|---------|-------------|
+| `weather.disable_publisher` | `MYHOME_WEATHER_DISABLE_PUBLISHER` | `--disable-weather-publisher` | `false` | Never start the forecast publisher, whatever location resolves. For a read-only side daemon sharing the home broker, so it cannot overwrite the retained `myhome/weather/forecast` (#700). The log says "disabled by option", distinct from "disabled: no location available" |
+
 ## Beem Energy
 
 Integration is enabled automatically when both `beem.email` and `beem.password` are set and non-empty. There is no separate enable flag.
@@ -553,6 +685,53 @@ Credentials for the SFR home gateway. Authentication is skipped when either valu
 | `sfr.username` | `MYHOME_SFR_USERNAME` | — | SFR box admin username |
 | `sfr.password` | `MYHOME_SFR_PASSWORD` | — | SFR box admin password |
 
+## Attendance
+
+The attendance service (#916, epic #941) answers "is anybody home?". Its first source records the Wi-Fi stations of the house's access points in the events database, every `attendance.poll`:
+
+- `wifi.connected`, `wifi.disconnected` and `wifi.roamed` for devices myhome knows by MAC address (Shelly devices and the like). A device is recorded `wifi.disconnected` only once it has been missing from every access point for `attendance.disconnect_after`; one that comes back sooner is not recorded at all (battery sensors leave the network for a few minutes between transmissions). A device last seen on an access point that is not answering is not counted as missing;
+- `wifi.stations_changed` on device `house`, when the number of stations with a private (locally administered) address, as phones use, changes or when the set of access points not answering changes, and once after a start. Its data carries the total, private and known counts, in all and per access point;
+- `wifi.ap_down` (after 4 failed polls in a row) and `wifi.ap_up`.
+
+Addresses of devices myhome does not know are counted, never stored or logged. The service is enabled when `attendance.access_points` or `attendance.snmp_access_points` is not empty. The access points in `attendance.access_points` must speak OpenWrt ubus JSON-RPC (`http://<ap>/ubus`). Those in `attendance.snmp_access_points` are read over SNMP v2c (port 161, 3 s timeout, one retry): the client table is a vendor table, so its OID is configuration, never code. The agent gives no signal strength, so a phone seen by both kinds of access point counts once, on the ubus one. An SNMP access point with no client OID or no community is logged as an error and skipped.
+
+| Key | Env var | Default | Description |
+|-----|---------|---------|-------------|
+| `attendance.access_points` | `MYHOME_ATTENDANCE_ACCESS_POINTS` | — | Addresses of the access points (list; space-separated in the environment) |
+| `attendance.poll` | `MYHOME_ATTENDANCE_POLL` | `60s` | How often the station lists are read |
+| `attendance.disconnect_after` | `MYHOME_ATTENDANCE_DISCONNECT_AFTER` | `15m` | How long a known device must be missing from every access point before `wifi.disconnected` is recorded |
+| `attendance.ap_username` | `MYHOME_ATTENDANCE_AP_USERNAME` | `root` | ubus login of the access points |
+| `attendance.ap_password` | `MYHOME_ATTENDANCE_AP_PASSWORD` | empty | ubus password; empty for access points with no device password. Keep it in `.env` |
+| `attendance.snmp_access_points` | `MYHOME_ATTENDANCE_SNMP_ACCESS_POINTS` | — | Addresses of the access points read over SNMP (list; space-separated in the environment) |
+| `attendance.snmp_clients_oid` | `MYHOME_ATTENDANCE_SNMP_CLIENTS_OID` | — | OID of the table column whose values are the clients' MAC addresses; required with `attendance.snmp_access_points` |
+| `attendance.snmp_count_oid` | `MYHOME_ATTENDANCE_SNMP_COUNT_OID` | — | Optional OID of the scalar holding the number of clients. When set, a walk that disagrees with it is an error, so a mistyped client OID fails the access point (`wifi.ap_down`) instead of reading as an empty house |
+| `snmp.get_community` | `MYHOME_SNMP_GET_COMMUNITY` | — | Read-only SNMP v2c community. Secret: `.env` only, never logged |
+
+## Robot Vacuum
+
+The iRobot Roomba integration (see [`docs/vacuum.md`](vacuum.md)) is enabled automatically when both `vacuum.blid` and `vacuum.password` are set and non-empty; there is no separate enable flag. Without them the daemon logs `Robot vacuum integration disabled`, opens no robot connection, and `vacuum.list` returns no robot.
+
+The password is a secret: set it in `/var/lib/myhome/.env` (prompted by `sudo dpkg-reconfigure myhome`; see `example.env`), never as a flag and never in `myhome.yaml`. It is not stored in `myhome.db`. Get the id and password with `myhome ctl vacuum pair`, which prints the `MYHOME_VACUUM_*` lines to copy into `.env`.
+
+| Key | Env var | Default | Description |
+|-----|---------|---------|-------------|
+| `vacuum.blid` | `MYHOME_VACUUM_BLID` | — | Robot id (BLID), printed by `myhome ctl vacuum pair` |
+| `vacuum.password` | `MYHOME_VACUUM_PASSWORD` | — | Robot local password, printed by `myhome ctl vacuum pair` (`.env` only) |
+| `vacuum.host` | `MYHOME_VACUUM_HOST` | — | Optional fixed robot IP, used instead of broadcast discovery (e.g. with a DHCP reservation, or where broadcast does not reach the robot). Empty: discovery by BLID, falling back to the last address the robot was reached at |
+| `vacuum.bridge` | `MYHOME_VACUUM_BRIDGE` | `true` | Publish the robot's state to the MQTT broker and serve commands from it (#782). On by default since #917; it only acts when the robot is configured (`vacuum.blid` and `vacuum.password`), and its single-owner guard keeps a second daemon with the robot credentials from taking the robot's connection away from a running owner. Retained `vacuum/<id>/state`, `rooms` and `availability` (heartbeat every 30 s), and a `vacuum/<id>/cmd` subscription answered on `vacuum/<id>/result`; commands older than 30 s, duplicate ids and retained replays are refused. Single-owner guard: if another process's fresh availability (identified by hostname plus a random per-boot id, not the instance name) is already retained, the daemon logs an error and does not connect to the robot; it re-checks every 30 s and takes over once that heartbeat has been stale for 90 s (so a restart after a crash waits at most that long). Room cleans via `clean_regions` are refused for regions or maps the daemon does not know, or whose map changed. Commands queue at most two deep (a third gets a `busy` result). Known limit (#791): the guard runs only at start; once a daemon owns the robot it never re-checks for a rival, so after a broker gap of more than 90 s, or when two daemons start at the same time, both can connect. `false`: the broker is not touched, as before the bridge existed. The robot password is never published |
+| `vacuum.wake` | `MYHOME_VACUUM_WAKE` | `false` | After each failed connect attempt, send a short ICMP echo burst (at most 3 packets, at most 2 s) to the robot, to wake a dozing Wi-Fi radio (#630). Needs root or CAP_NET_RAW (the packaged unit runs as root); otherwise it is logged once and skipped. Experimental: off until measured |
+
+### iRobot cloud account (room names)
+
+Optional, and independent of `vacuum.*` above (those stay the robot's own local credentials). When both `irobot.email` and `irobot.password` are set, the daemon logs in to the iRobot cloud **once at start** (in the background; it never delays or blocks startup) and on `myhome ctl vacuum rooms sync`, to fetch the robot's rooms: region ids, names and room types. There is no periodic sync. The cloud is then the source of truth for room names (see [`docs/vacuum.md`](vacuum.md#rooms)). Without them, the daemon logs `iRobot cloud room sync disabled` and rooms are learned from the robot only.
+
+Room sync also needs the robot configured (`vacuum.blid` and `vacuum.password`): the daemon asks the cloud for that robot's maps only. Only plain email+password accounts work (not Google/Apple sign-in or two-factor). Each sync makes a single login attempt, with no retry. Both values are secrets and go in `/var/lib/myhome/.env` only (prompted by `sudo dpkg-reconfigure myhome`; see `example.env`). They are never flags or YAML values, and are never stored in `myhome.db`, logged or returned over RPC.
+
+| Key | Env var | Default | Description |
+|-----|---------|---------|-------------|
+| `irobot.email` | `MYHOME_IROBOT_EMAIL` | — | iRobot app account email (`.env`) |
+| `irobot.password` | `MYHOME_IROBOT_PASSWORD` | — | iRobot app account password (`.env` only) |
+
 ## Pool
 
 `pool-pump.js` itself tracks how many seconds it has run today and how much water-volume turnover
@@ -576,6 +755,29 @@ pool:
 |-----|---------|------|---------|-------------|
 | `pool.device_id` | `MYHOME_POOL_DEVICE_ID` | `--pool-device-id` | — | Pool Shelly device ID (e.g. `shellyplus1pm-aabbccddeeff`) |
 | `pool.enabled` | `MYHOME_POOL_ENABLED` | `--enable-pool` | `false` | Enable pool runtime tracking |
+
+### Editing `pool-pump.js` configuration by hand (packed value)
+
+`pool-pump.js` reads its runtime configuration from **one** KVS value, `script/pool-pump/config`: a
+comma-separated list whose first element is the pack version (`1`), followed by the runtime fields in
+the order of `internal/shelly/scripts/pool-pump.schema.json` (everything except `speed`, which stays
+its own key, and the CLI-only keys). `ctl pool add`/`setup` writes it, after the per-key values. A
+device that only has the per-key values (an upgrade) is migrated by the script itself: on its first
+start it reads the per-key values and writes the packed value, but only if every read returned a
+value.
+
+**Once the packed value exists it wins**: editing a per-key value by hand
+(`ctl shelly kvs set <device> script/pool-pump/<key> ...`, other than `speed`) has no effect. To apply
+a hand edit, delete the packed value and restart the script, which rebuilds it from the per-key values:
+
+```bash
+go run ./myhome ctl shelly kvs delete <device>.local script/pool-pump/config
+go run ./myhome ctl shelly script stop <device>.local pool-pump.js
+go run ./myhome ctl shelly script start <device>.local pool-pump.js
+```
+
+The packed value is at most 253 characters (the Shelly KVS value limit in the Shelly docs; not checked
+on a device); the CLI refuses to write a longer one.
 
 ### Solar-driven pool pump
 

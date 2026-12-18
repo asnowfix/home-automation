@@ -42,6 +42,9 @@ func GenerateGo(schema *Schema, opts GoOptions) (string, error) {
 
 	if opts.KVSKeys {
 		b.WriteString(genKVSKeysMap(schema.KVSKeysVar, schema.KVSPrefix, schema.Fields))
+		if schema.Packed() {
+			b.WriteString(genPacked(schema))
+		}
 	}
 
 	if opts.ZoneFieldKeys {
@@ -141,5 +144,31 @@ func genZoneFieldKeysMap(varName string, zoneFields []ZoneField) string {
 		fmt.Fprintf(&b, "\t%s: %s,\n", strconv.Quote(zf.Field), strconv.Quote(zf.Key))
 	}
 	b.WriteString("}\n\n")
+	return b.String()
+}
+
+// genPacked renders the packed-layout declarations (#864), named after
+// KVSKeysVar with its "KVSKeys" suffix replaced (PoolKVSKeys -> PoolPacked*):
+// the ordered field list (keys of the KVSKeysVar map, so a writer builds the
+// value from the same per-key strings it writes), the full packed KVS key,
+// the version, and the value length ceiling.
+func genPacked(schema *Schema) string {
+	base := strings.TrimSuffix(schema.KVSKeysVar, "KVSKeys")
+	var b strings.Builder
+	fmt.Fprintf(&b, "// %sPackedFields lists the KVSKeysVar keys held by the packed value, in element order\n", base)
+	fmt.Fprintf(&b, "// (element 0 is the version, then these). Order is pinned to %sPackVersion.\n", base)
+	fmt.Fprintf(&b, "var %sPackedFields = []string{\n", base)
+	for _, f := range schema.PackedFields() {
+		fmt.Fprintf(&b, "\t%s,\n", strconv.Quote(f.GoName()))
+	}
+	b.WriteString("}\n\n")
+	fmt.Fprintf(&b, "const (\n")
+	fmt.Fprintf(&b, "\t// %sPackedKVSKey is the KVS key holding the packed value.\n", base)
+	fmt.Fprintf(&b, "\t%sPackedKVSKey = %s\n", base, strconv.Quote(schema.KVSPrefix+schema.PackedKey))
+	fmt.Fprintf(&b, "\t// %sPackVersion is the packed value's first element.\n", base)
+	fmt.Fprintf(&b, "\t%sPackVersion = %d\n", base, schema.PackVersion)
+	fmt.Fprintf(&b, "\t// %sPackedMaxLen is the longest packed value a writer may store.\n", base)
+	fmt.Fprintf(&b, "\t%sPackedMaxLen = %d\n", base, maxKVSValueLen)
+	b.WriteString(")\n\n")
 	return b.String()
 }

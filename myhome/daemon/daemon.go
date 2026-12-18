@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"github.com/asnowfix/home-automation/internal/shelly/scripts"
 	"context"
 	"fmt"
 	"net/http"
@@ -18,20 +19,29 @@ import (
 	"github.com/asnowfix/home-automation/internal/myhome/ui"
 	"github.com/asnowfix/home-automation/myhome/ctl/options"
 	"github.com/asnowfix/home-automation/myhome/devices/impl"
+	"github.com/asnowfix/home-automation/myhome/electricity"
 	"github.com/asnowfix/home-automation/myhome/events"
+	"github.com/asnowfix/home-automation/myhome/events/metricsdb"
 	"github.com/asnowfix/home-automation/myhome/fetchproxy"
+	"github.com/asnowfix/home-automation/myhome/ical"
 	"github.com/asnowfix/home-automation/myhome/metrics"
 	mqttclient "github.com/asnowfix/home-automation/myhome/mqtt"
 	mqttserver "github.com/asnowfix/home-automation/myhome/mqtt"
 	"github.com/asnowfix/home-automation/myhome/notice"
 	"github.com/asnowfix/home-automation/myhome/notify"
 	"github.com/asnowfix/home-automation/myhome/occupancy"
+	"github.com/asnowfix/home-automation/myhome/rooms"
 	"github.com/asnowfix/home-automation/myhome/storage"
-	"github.com/asnowfix/home-automation/myhome/temperature"
+	"github.com/asnowfix/home-automation/myhome/vacuum"
+	"github.com/asnowfix/home-automation/myhome/weather"
 	beem "github.com/asnowfix/home-automation/pkg/beem"
 	"github.com/asnowfix/home-automation/pkg/shelly"
+	shellycloud "github.com/asnowfix/home-automation/pkg/shelly/cloud"
 	"github.com/asnowfix/home-automation/pkg/shelly/gen1"
 	shellymqtt "github.com/asnowfix/home-automation/pkg/shelly/mqtt"
+	"github.com/asnowfix/home-automation/pkg/version"
+	shellyshelly "github.com/asnowfix/home-automation/pkg/shelly/shelly"
+	shellytypes "github.com/asnowfix/home-automation/pkg/shelly/types"
 	"github.com/go-logr/logr"
 	"github.com/kardianos/service"
 )
@@ -73,6 +83,66 @@ func NewDaemon(ctx context.Context) *daemon {
 		cancel:  ctx.Value(global.CancelKey).(context.CancelFunc),
 		stopped: make(chan struct{}),
 	}
+}
+
+// discoverLocation tries each source in priority order and returns the first that succeeds.
+// Priority: Shelly cloud-connected device → IP geolocation.
+// Returns zero lat/lon only if all sources fail (caller should skip the weather publisher).
+func discoverLocation(ctx context.Context, log logr.Logger, dm *impl.DeviceManager) (lat, lon float64, source string) {
+	log = log.WithName("location.discover")
+
+	devices, err := dm.GetAllDevices(ctx)
+	if err != nil {
+		log.V(1).Info("Could not list devices for location discovery", "error", err)
+	} else {
+		for _, d := range devices {
+			id := d.Id()
+			if shelly.IsBluDevice(id) || shelly.IsGen1Device(id) {
+				continue
+			}
+			sd, ok := d.Impl().(*shelly.Device)
+			if !ok || sd == nil {
+				continue
+			}
+			lat, lon, err = shellyLocation(ctx, sd)
+			if err != nil {
+				log.V(1).Info("Shelly location failed", "device", id, "error", err)
+				continue
+			}
+			log.Info("Location discovered via Shelly", "device", id, "lat", lat, "lon", lon)
+			return lat, lon, "shelly:" + id
+		}
+	}
+
+	lat, lon, err = weather.IPGeoLocation(ctx)
+	if err != nil {
+		log.V(1).Info("IP geolocation failed", "error", err)
+		return 0, 0, ""
+	}
+	log.Info("Location discovered via IP geolocation", "lat", lat, "lon", lon)
+	return lat, lon, "ip-geolocation"
+}
+
+// shellyLocation calls Cloud.GetStatus and Shelly.DetectLocation on one device.
+func shellyLocation(ctx context.Context, sd *shelly.Device) (float64, float64, error) {
+	raw, err := sd.CallE(ctx, shellytypes.ChannelHttp, shellycloud.GetStatus.String(), nil)
+	if err != nil {
+		return 0, 0, fmt.Errorf("Cloud.GetStatus: %w", err)
+	}
+	status, ok := raw.(*shellycloud.Status)
+	if !ok || !status.Connected {
+		return 0, 0, fmt.Errorf("not cloud-connected")
+	}
+
+	raw, err = sd.CallE(ctx, shellytypes.ChannelHttp, shellyshelly.DetectLocation.String(), nil)
+	if err != nil {
+		return 0, 0, fmt.Errorf("Shelly.DetectLocation: %w", err)
+	}
+	loc, ok := raw.(*shellyshelly.DetectLocationResponse)
+	if !ok || (loc.Lat == 0 && loc.Lon == 0) {
+		return 0, 0, fmt.Errorf("empty location response")
+	}
+	return loc.Lat, loc.Lon, nil
 }
 
 func (d *daemon) Start(s service.Service) error {
@@ -140,7 +210,7 @@ func (d *daemon) Run() error {
 	if !disableEmbeddedMqttBroker {
 		log.Info("Starting embedded MQTT broker")
 
-		err := mqttserver.Broker(d.ctx, log, resolver, "myhome", nil, options.Flags.MqttBrokerClientLogInterval, options.Flags.NoMdnsPublish, options.ViperConfig)
+		err := mqttserver.Broker(d.ctx, log, resolver, "myhome", nil, options.Flags.MqttBrokerClientLogInterval, options.Flags.NoMdnsPublish, options.ViperConfig, options.Flags.MqttBrokerClientWritesPending)
 		if err != nil {
 			log.Error(err, "Failed to initialize MyHome")
 			return err
@@ -169,6 +239,11 @@ func (d *daemon) Run() error {
 		mqttBrokerAddr = options.Flags.MqttBroker
 	}
 
+	// The vacuum bridge's last-will must be set before the client is created.
+	if err := setVacuumWill(vacuumConfig(), mqttclient.SetWill); err != nil {
+		log.Error(err, "Failed to set the vacuum bridge's MQTT last-will; followers rely on its heartbeat")
+	}
+
 	// Connect to the network's MQTT broker or use the embedded broker
 	err = mqttclient.NewClientE(d.ctx, mqttBrokerAddr, myhome.InstanceName, options.Flags.MdnsTimeout, options.Flags.MqttTimeout, options.Flags.MqttGrace, options.Flags.MqttReconnectInterval, false)
 	if err != nil {
@@ -189,7 +264,7 @@ func (d *daemon) Run() error {
 	// ctx instead of a process-global. See pkg/shelly/mqtt/client.go.
 	d.ctx = shellymqtt.NewContextWithClient(d.ctx, mc)
 
-	shelly.Init(log, mc, options.Flags.MqttTimeout, options.Flags.ShellyRateLimit)
+	shelly.Init(log, mc, options.Flags.MqttTimeout, options.Flags.ShellyRateLimit, scripts.GetFS())
 
 	// Start the main HTTP server (as a Mux), given to every other servers started below
 	// mux := http.NewServeMux()
@@ -214,7 +289,7 @@ func (d *daemon) Run() error {
 			12*time.Hour,
 			5*time.Minute,
 			[]string{"iPhone"},
-		)
+		).SetAwayAfter(options.Flags.OccupancyAwayAfter)
 
 		// Start Occupancy service
 		if err := d.occupancyService.Start(); err != nil {
@@ -270,7 +345,7 @@ func (d *daemon) Run() error {
 			Password:     options.Flags.BeemPassword,
 			PollInterval: options.Flags.BeemPollInterval,
 		}
-		beemWatcher = beem.NewWatcher(d.ctx, beemCfg, mc)
+		beemWatcher = beem.NewWatcher(d.ctx, beemCfg, mc, log.WithName("beem"))
 		beemWatcher.OnResult = func(err error) { accountsRegistry.Report("beem", err) }
 		if err := beemWatcher.Start(d.ctx); err != nil {
 			log.Error(err, "Failed to start Beem watcher")
@@ -318,6 +393,8 @@ func (d *daemon) Run() error {
 
 		// Create SSE broadcaster for live sensor updates
 		sseBroadcaster := ui.NewSSEBroadcaster(log.WithName("sse"))
+		// Recorded start time: clients compare it across reconnects to detect a restart.
+		sseBroadcaster.SetDaemonInfo(time.Now(), version.GetVersion())
 
 		// Start event service if enabled
 		var eventsSvc *events.Service
@@ -351,9 +428,23 @@ func (d *daemon) Run() error {
 				go eventsTracker.Start(d.ctx)
 				go eventsSvc.Start(d.ctx)
 				log.Info("Events service started", "db", options.Flags.EventsDBPath, "retention", options.Flags.EventsRetention)
+				if d.occupancyService != nil {
+					d.occupancyService.SetEventRecorder(eventRecorder{events: eventsSvc})
+				}
 			}
 		} else {
 			log.Info("Events service disabled")
+		}
+
+		// Metrics store (device-health time series). Advisory: a failure to
+		// open it is logged and the daemon runs without it (a nil store is a
+		// no-op). Nothing writes into it yet; the collector is #706.
+		if metricsStore, err := metricsdb.Open(log.WithName("metrics-store"), options.Flags.MetricsDBPath); err != nil {
+			log.Error(err, "Metrics store disabled: failed to open", "path", options.Flags.MetricsDBPath)
+		} else {
+			defer metricsStore.Close()
+			go metricsStore.Start(d.ctx, options.Flags.MetricsRetention)
+			log.Info("Metrics store started", "db", options.Flags.MetricsDBPath, "retention", options.Flags.MetricsRetention)
 		}
 
 		// Start the notice service (curated "notice"-severity events + daily
@@ -429,6 +520,9 @@ func (d *daemon) Run() error {
 		}
 		log.Info("Started device manager", "manager", d.dm)
 
+		// Attendance (#916): record the access points' Wi-Fi stations.
+		startAttendance(d.ctx, log.WithName("attendance"), d.dm, eventsSvc)
+
 		// Start Gen2 NotifyEvent listener
 		if eventsSvc != nil && eventsTracker != nil {
 			gen2Listener := shellygen2l.NewListener(log.WithName("gen2"), mc, eventsSvc, eventsTracker)
@@ -480,22 +574,119 @@ func (d *daemon) Run() error {
 			log.Info("EventList RPC handler registered")
 		}
 
-		// Register Temperature RPC methods if enabled
-		if options.Flags.EnableTemperatureService {
-			log.Info("Initializing temperature RPC methods")
-
-			// Create temperature storage using the same database
-			tempStorage, err := temperature.NewStorage(log, storage.DB())
+		// Start electricity pricing publisher if enabled
+		if options.Flags.EnableElectricityService {
+			log.Info("Starting electricity pricing publisher",
+				"cheap_intervals", options.Flags.ElectricityCheapIntervals)
+			pricer, err := electricity.NewMultiIntervalPricerFromString(
+				options.Flags.ElectricityCheapIntervals,
+			)
 			if err != nil {
-				log.Error(err, "Failed to initialize temperature storage")
+				log.Error(err, "Failed to create electricity pricer — check --cheap-electricity flag")
+			} else {
+				pub := electricity.NewPublisher(log, pricer, mc)
+				go pub.Run(d.ctx)
+				log.Info("Electricity pricing publisher started")
+			}
+		}
+
+		// Resolve weather coordinates via priority chain, then start forecast publisher.
+		if options.Flags.DisableWeatherPublisher {
+			log.Info("Weather forecast publisher disabled by option (--disable-weather-publisher / weather.disable_publisher)")
+		} else {
+			lat, lon, source := options.Flags.WeatherLatitude, options.Flags.WeatherLongitude, "config"
+			if lat == 0 && lon == 0 {
+				lat, lon, source = discoverLocation(d.ctx, log, d.dm)
+			}
+			if lat != 0 || lon != 0 {
+				log.Info("Starting weather forecast publisher", "lat", lat, "lon", lon, "source", source)
+				forecaster, err := weather.New(log, lat, lon, mc, storage.DB())
+				if err != nil {
+					log.Error(err, "Failed to create weather forecaster")
+				} else {
+					go forecaster.Run(d.ctx)
+					log.Info("Weather forecast publisher started")
+				}
+			} else {
+				log.Info("Weather forecast publisher disabled: no location available")
+			}
+		}
+
+		// Register Rooms RPC methods if enabled; also start iCal agenda publisher
+		if options.Flags.EnableTemperatureService {
+			log.Info("Initializing rooms RPC methods")
+
+			roomsStorage, err := rooms.NewStorage(log, storage.DB())
+			if err != nil {
+				log.Error(err, "Failed to initialize rooms storage")
 				return err
 			}
 
-			// Create and register temperature method handlers, republishing temperature ranges at startup
-			tempHandlers := temperature.NewService(d.ctx, log, mc, tempStorage)
-			tempHandlers.RegisterHandlers()
+			roomsSvc := rooms.NewService(d.ctx, log, mc, roomsStorage)
+			roomsSvc.RegisterHandlers()
 
-			log.Info("Temperature RPC methods registered")
+			// Start iCal agenda fetcher — polls room iCal URLs and publishes busy slots
+			icalFetcher, err := ical.New(log, mc, storage.DB())
+			if err != nil {
+				log.Error(err, "Failed to create iCal fetcher")
+			} else {
+				go icalFetcher.Run(d.ctx, func() map[string]string {
+					roomMap, err := roomsStorage.ListRooms()
+					if err != nil {
+						log.Error(err, "Failed to list rooms for iCal refresh")
+						return nil
+					}
+					urls := make(map[string]string, len(roomMap))
+					for id, r := range roomMap {
+						urls[id] = r.ICalURL
+					}
+					return urls
+				})
+				log.Info("iCal agenda fetcher started")
+			}
+
+			// Register room.setup RPC backed by the device manager
+			if d.dm != nil {
+				rooms.RegisterSetupHandler(func(ctx context.Context, roomID string) (*myhome.RoomSetupResult, error) {
+					return d.dm.SetupRoom(ctx, roomID)
+				})
+			}
+
+			// Run initial room setup + daily refresh
+			go func() {
+				if d.dm != nil {
+					d.dm.SetupAllRooms(d.ctx)
+				}
+
+				ticker := time.NewTicker(24 * time.Hour)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-d.ctx.Done():
+						return
+					case <-ticker.C:
+						if d.dm != nil {
+							d.dm.SetupAllRooms(d.ctx)
+						}
+					}
+				}
+			}()
+
+			log.Info("Rooms RPC methods registered")
+		} else {
+			// Temperature service disabled (e.g. a read-only side instance
+			// fed by `ctl db import`): still serve the room and schedule RPCs
+			// from the local database so imported data lands and the UI can
+			// read it, but with no MQTT client, no iCal agenda publisher, no
+			// room setup and no initial/daily SetupAllRooms. Nothing is
+			// published and nothing is written toward a device.
+			roomsStorage, err := rooms.NewStorage(log, storage.DB())
+			if err != nil {
+				log.Error(err, "Failed to initialize rooms storage")
+				return err
+			}
+			rooms.NewDataService(log, roomsStorage).RegisterHandlers()
+			log.Info("Rooms data RPC methods registered (temperature service disabled: no publishing)")
 		}
 
 		// Register the fetch-and-transform proxy (#465). Always registered —
@@ -512,6 +703,38 @@ func (d *daemon) Run() error {
 		fetchService.RegisterHandlers()
 		log.Info("Fetch-and-transform proxy RPC methods registered")
 
+		// Register the robot vacuum service (#606). The vacuum.* methods are
+		// always registered; the robot connection starts only when
+		// MYHOME_VACUUM_BLID and MYHOME_VACUUM_PASSWORD are set (#626), and
+		// without them vacuum.list is empty. The robot accepts a single local
+		// client, so only one daemon instance should be configured with it.
+		vacuumStorage, err := vacuum.NewStorage(log, storage.DB())
+		if err != nil {
+			log.Error(err, "Failed to initialize vacuum storage")
+			return err
+		}
+		vacuumCfg := vacuumConfig()
+		if !vacuumCfg.Enabled() {
+			log.Info("Robot vacuum integration disabled (MYHOME_VACUUM_BLID / MYHOME_VACUUM_PASSWORD not set)")
+		}
+		if vacuumCfg.Bridge {
+			// The MQTT bridge (#782), on by default (MYHOME_VACUUM_BRIDGE=false turns it off).
+			vacuumCfg.MQTT, vacuumCfg.Instance = mc, myhome.InstanceName
+		}
+		vacuumService, err := vacuum.NewService(d.ctx, log, vacuumStorage, vacuumCfg)
+		if err != nil {
+			log.Error(err, "Failed to start vacuum service")
+			return err
+		}
+		if eventsSvc != nil {
+			vacuumService.SetEventRecorder(eventRecorder{events: eventsSvc})
+		}
+		// Agenda dry run (#917): record what the agenda would do on the away signal.
+		if err := vacuumService.WatchAway(d.ctx, mc, occupancy.AwayTopic); err != nil {
+			log.Error(err, "Vacuum agenda dry run: failed to watch the away signal")
+		}
+		vacuumService.RegisterHandlers()
+
 		// Register Occupancy RPC methods if enabled
 		if options.Flags.EnableOccupancyService && d.occupancyService != nil {
 			log.Info("Registering occupancy RPC methods")
@@ -527,7 +750,14 @@ func (d *daemon) Run() error {
 		// the UI and `ctl pool status`). Always registered — the signature
 		// exists regardless of pool tracking; handleGetStatus itself returns
 		// a clear error if poolNotices is nil (pool disabled/unreachable).
-		poolRPCHandler := NewPoolRPCHandler(log, poolNotices)
+		poolRPCHandler := NewPoolRPCHandler(log, poolNotices, options.Flags.PoolEnabled && options.Flags.PoolDeviceID != "")
+		// Set the device id whether or not dm exists, so "enabled, unknown"
+		// stays distinct from "disabled" in pool.snapshot.
+		var poolWater func(context.Context) *bool
+		if d.dm != nil {
+			poolWater = cachedWaterSupply(d.dm, options.Flags.PoolDeviceID)
+		}
+		poolRPCHandler.WithSnapshotSource(options.Flags.PoolDeviceID, poolWater)
 		poolRPCHandler.RegisterHandlers()
 
 		// Register Solar RPC methods (static energy-claimers registry).
@@ -573,7 +803,7 @@ func (d *daemon) Run() error {
 		// Pass the live device manager (not raw storage) so the dashboard sees
 		// each device's in-memory Impl/Status rather than a DB snapshot with no
 		// live state attached.
-		if err := ui.Start(d.ctx, log.WithName("server"), options.Flags.UiPort, resolver, d.dm, mc, sseBroadcaster, eventsSvc, options.Flags.RemoteProxy, accountsRegistry); err != nil {
+		if err := ui.Start(d.ctx, log.WithName("server"), options.Flags.UiPort, resolver, d.dm, mc, sseBroadcaster, eventsSvc, options.Flags.RemoteProxy, accountsRegistry, storage.DB()); err != nil {
 			log.Error(err, "Failed to start UI server")
 			return err
 		}

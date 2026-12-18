@@ -1,6 +1,13 @@
 package myhome
 
+import "errors"
+
 // Temperature RPC types
+
+// ErrRoomNotFound is wrapped by the rooms service when a room id does not
+// exist (temperature.get). It lives here so other services can tell "no such
+// room" from any other failure without importing myhome/rooms.
+var ErrRoomNotFound = errors.New("room not found")
 
 // DayType represents the type of day for temperature scheduling
 type DayType string
@@ -32,6 +39,9 @@ type TemperatureSetParams struct {
 	Name   string             `json:"name"`
 	Kinds  []RoomKind         `json:"kinds"`  // Room kinds (can be multiple)
 	Levels map[string]float64 `json:"levels"` // Temperature levels: "eco", "comfort", "away", etc.
+	// ICalURL is the room's public iCal agenda URL. nil keeps the stored value
+	// (callers that predate the field must not wipe it); a pointer to "" clears it.
+	ICalURL *string `json:"ical_url,omitempty"`
 }
 
 // TemperatureDeleteParams represents parameters for temperature.delete
@@ -60,10 +70,11 @@ type TemperatureSetWeekdayDefaultParams struct {
 
 // TemperatureRoomConfig represents a room's temperature configuration
 type TemperatureRoomConfig struct {
-	RoomID string             `json:"room_id"`
-	Name   string             `json:"name"`
-	Kinds  []RoomKind         `json:"kinds"`  // Room kinds (can be multiple)
-	Levels map[string]float64 `json:"levels"` // Temperature levels: "eco" (default), "comfort", "away", etc.
+	RoomID  string             `json:"room_id"`
+	Name    string             `json:"name"`
+	Kinds   []RoomKind         `json:"kinds"`            // Room kinds (can be multiple)
+	Levels  map[string]float64 `json:"levels"`           // Temperature levels: "eco" (default), "comfort", "away", etc.
+	ICalURL string             `json:"ical_url,omitempty"` // Public iCal URL for room agenda
 }
 
 // TemperatureKindSchedule represents comfort time ranges for a room kind and day type
@@ -137,4 +148,24 @@ type TemperatureSetResult struct {
 type TemperatureDeleteResult struct {
 	Status string `json:"status"`
 	RoomID string `json:"room_id"`
+}
+
+// RoomSetupParams represents parameters for room.setup RPC
+type RoomSetupParams struct {
+	RoomID string `json:"room_id"` // empty = setup all rooms
+}
+
+// RoomSetupDeviceResult represents the outcome for a single heater device
+type RoomSetupDeviceResult struct {
+	DeviceID         string   `json:"device_id"`
+	TempSensorTopic  string   `json:"temp_sensor_topic,omitempty"`
+	DoorSensorTopics []string `json:"door_sensor_topics,omitempty"`
+	KVSKeysSet       int      `json:"kvs_keys_set"`
+	Error            string   `json:"error,omitempty"`
+}
+
+// RoomSetupResult represents the result of room.setup RPC
+type RoomSetupResult struct {
+	RoomsProcessed int                     `json:"rooms_processed"`
+	Devices        []RoomSetupDeviceResult `json:"devices"`
 }

@@ -1,24 +1,40 @@
 # CLAUDE.md
 
+@AGENTS.md
+
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 ## Project Context
 
 Hobby project with three goals: learn Go, learn Claude Code, automate the house with [Shelly devices](https://www.shelly.com/). Prefer idiomatic, educational Go patterns. Keep changes small and well-explained. Simplicity over generality. Detailed guidelines (Shelly JS, RPC patterns, config management) are in `AGENTS.md`.
 
+## Home NAS
+
+The NAS `gruissan.local` (`192.168.1.2`) runs the `myhome` daemon, the MQTT broker (`tcp://192.168.1.2:1883`) and the nightly `myhome-update.timer`. Two SSH MCP servers reach it: `nas-ssh-admin` (user `admin`, NAS administration) and `nas-ssh-fix` (user `fix`, NAS user services). Register them on a new machine with the `home-setup` skill.
+
 ## Commands
 
 ```bash
 make build          # build everything (runs go generate first — required before bare `go build`)
 make generate       # fetch/embed static JS/CSS assets (alpine.min.js, htmx.min.js, bulma.min.css); must run before `go build` in a fresh worktree
-make test           # canonical: tests root module + all go.work sub-modules
+make test           # canonical: tests the root module + every library module in go.work
 make run            # build and run daemon locally (myhome/Makefile just does `go run .` with no args — prints help, does NOT start the daemon)
 make tidy           # tidy all workspace modules
 
 # Run the full daemon locally against the real home MQTT broker (needed to test UI/RPC changes
 # against live devices, e.g. via a browser at http://127.0.0.1:6080). Run from the worktree
 # whose code you want to test — each worktree's `go run` builds its own checked-out sources.
-go run ./myhome daemon run --instance local --mqtt-broker tcp://192.168.1.2:1883
+# Use `python3 -I scripts/myhome-local-daemon.py` (below): it owns the safe flags, so a bare
+# `daemon run --instance local` is NOT safe against the real broker. See the warning after it.
+
+# WARNING: a side daemon shares the real broker with production, and `--instance local` scopes only
+# the RPC topic. With an empty local DB it would auto-set-up every device it hears (config, firmware,
+# KVS and script writes), reconcile them hourly, and publish `myhome/occupancy`, the room
+# temperature ranges that heater.js reads and the retained weather forecast (#700). The script's `SAFE_DAEMON_FLAGS` turn all of that
+# off (the list lives only there), and it drops `.env` and MYHOME_* variables: `.env` credentials
+# (vacuum, Beem, SFR) would take over the vacuum connection and publish solar availability.
+# Writes you start yourself remain possible and no flag blocks them: UI switch toggles, device setup,
+# set-room, heater config, the device web-UI proxy, `ctl --instance local ...`.
 
 go test ./internal/myhome/...                    # single package
 go test -v -run TestName ./path/to/package       # specific test
@@ -39,15 +55,18 @@ go run ./myhome ctl shelly script debug <device> true
 go run ./tools/classify-events [events-dir] [testdata-dir]   # classify raw event dumps → pkg/shelly/mqtt/testdata/
 ```
 
-To query live devices, use the built-in MCP server (`shelly_list`, `shelly_call` tools). It is pre-configured in `.mcp.json` with MQTT broker `tcp://192.168.1.2:1883` and approved via `enabledMcpjsonServers` in `.claude/settings.json`. The `.mcp.json` command automatically runs `go generate ./internal/myhome/ui/...` on first use in a fresh worktree (fetches CSS/JS assets required to compile); this needs internet access once per worktree. Restart Claude Code to activate.
+To query live devices, use the built-in MCP server (`shelly_list`, `shelly_call` tools). It is pre-configured in `.mcp.json` with MQTT broker `tcp://<nas-address>:1883` and approved via `enabledMcpjsonServers` in `.claude/settings.json`. The `.mcp.json` command automatically runs `go generate ./internal/myhome/ui/...` on first use in a fresh worktree (fetches CSS/JS assets required to compile); this needs internet access once per worktree. Restart Claude Code to activate.
 
-`make test` is canonical — never bare `go test ./...` (it skips workspace sub-modules). New CI test commands must also invoke `make test`, not go directly to `go test`.
+`python3 -I scripts/myhome-ctl.py [ctl-args...]` (default `mcp`) runs the missing `go generate` steps of a fresh worktree, then `go run ./myhome ctl --instance myhome`, toward the MAIN instance; it is what `.mcp.json` calls (replaces `myhome-local.sh`, kept until verified). `python3 -I scripts/myhome-local-daemon.py` starts a LOCAL read-only daemon (instance `local`, home broker, #700 safe flags, scrubbed environment) in `~/.local/state/myhome/local-side-instance` (platform equivalents): it alone resets that directory's `myhome.db`, runs `db export` from the main daemon, then `db import` into the local one. Tests: `python3 -I -m unittest discover -s scripts -p 'test_*.py'`.
+
+`make test` is canonical — never bare `go test ./...` (it skips the library modules in go.work). New CI test commands must also invoke `make test`, not go directly to `go test`.
 
 ### Test timeout — derived from measurement, never guessed
 
-`TESTFLAGS` in the root `Makefile` carries an explicit `-timeout`. **Whenever a full `make test`
+`TESTTIMEOUT` in the root `Makefile` is the explicit `-timeout`. **Whenever a full `make test`
 succeeds, set the timeout to the slowest package's measured duration plus 10%** (`N + N×0.1`), and
-record the measurement in the comment above `TESTFLAGS` with its date.
+record the measurement in the comment above `TESTFLAGS` with its date. Measure it on **one CPU**
+(see below): `make timeout-check` does that in a short run.
 
 The timeout then tracks what the suite actually costs instead of drifting until it silently fails.
 
@@ -67,6 +86,21 @@ Two things to get right:
   cost; it is wired in today (`Makefile`'s `cover` target). CI calls `make cover` five times across
   workflows against `make test` twice, so the measurement must still be taken under whichever
   configuration is currently slowest, which today is `-race`.
+- **Measure on ONE CPU, with `-parallel` pinned.** A runner may have a single thread, and a value
+  measured on a many-core machine does not bound it. `-timeout` is wall clock per test binary and
+  includes time parked waiting for a `t.Parallel()` slot, and `-parallel` defaults to `GOMAXPROCS`.
+  `internal/shelly/scripts` is wait-bound (emulator timers), not CPU-bound: with the default,
+  `taskset -c 0` ran one test at a time and took 634.934s, while `-parallel=24` on the same CPU took
+  35.3s (CPU time 9.2s; 24 CPUs: 38.8s wall, 12.6s CPU). So `TESTPARALLEL` pins `-parallel`
+  explicitly (like `TESTTIMEOUT`, in its own variable applied to every target), and the timeout is
+  derived from the one-CPU run with that pinned value. `make timeout-check` pins the scripts
+  packages to one CPU with `taskset -c 0` and fails if `TESTTIMEOUT` is below measured + 10%; it is
+  how you re-derive the value when the suite grows, without waiting for a full serial run. Do **not**
+  estimate the one-CPU time by dividing a many-core time by the core count (efficiency was ~65% at
+  24 cores), and do not use CPU time as a proxy for it for a wait-bound package. Prefer a
+  conservative value over the bare +10% (the current 120s is 3.6x the 33.8s measurement): a
+  too-low timeout produces spurious failures on slower CI cores, a too-high one only delays
+  detecting a real hang. (#748)
 - **Only a successful run may set it.** A run that timed out tells you nothing about how long the
   suite needs; raising the timeout from a failed run's duration just guesses again, more slowly.
 
@@ -100,15 +134,11 @@ This is also the strongest argument that raising the timeout is a stopgap. The r
 the package or sharing emulator state (#552) — is what brings the suite back under the ceilings
 rather than negotiating with one of them.
 
-**`go generate` sub-module gap**: `go generate ./...` from the workspace root does NOT recurse into Go workspace sub-modules. Adding a new `//go:generate` directive to any package under `myhome/ctl/` requires registering it explicitly in **all four** of these places, or CI will fail with "undefined: DefaultXxx" compile errors:
-1. Root `Makefile` — `generate` target (already has explicit lines for `pool` and `garden`)
-2. `.goreleaser.yml` — `before.hooks` list
-3. `.github/workflows/package-release.yml` — Windows MSI "Run go generate" step
-4. Any other workflow that builds the binary directly (check for bare `go build` calls)
+**`go generate`**: everything but the libraries below is one Go module, so a single `go generate ./...` from the repo root reaches every `//go:generate` directive in it, including `myhome/ctl/pool`, `myhome/ctl/garden` and `internal/shelly/scripts/jstarget`. Nothing needs registering per package any more. `make generate`, `.goreleaser.yml` and the Windows MSI step of `package-release.yml` each run exactly that command. A `//go:generate` directive in a **library** module (see "Go Workspace") would not be reached from the root: avoid adding one, or add an explicit line to those three places.
 
 Workflows that validate the binary must run `make build` from the **repo root** (not `cd myhome && make build`) — the sub-Makefile has no `generate` target, so embedded assets and generated constants will be missing. The binary then lives at `./myhome/myhome`, not `./myhome`.
 
-Gitignored generated files (`garden_defaults_generated.go`, `pool_defaults_generated.go`) are invisible to CI. Every build path must explicitly generate them; a missing call produces a silent build failure, not a lint warning.
+Gitignored generated files (`garden_defaults_generated.go`, `pool_defaults_generated.go`, ...) are invisible to CI. Every build path must run `go generate ./...` (or `make generate`) first; a missing call produces a build failure, not a lint warning.
 
 When asked to run `myhome <args>`, use `go run ./myhome <args>` — do not rely on a pre-built binary.
 
@@ -116,7 +146,12 @@ When asked to run `myhome <args>`, use `go run ./myhome <args>` — do not rely 
 
 ### Go Workspace
 
-~45 sub-modules in `go.work`, all tested by `make test`. When adding a new sub-module: `go work use <dir>`.
+`go.work` lists 8 modules, all tested by `make test`: the **root** module (the app: `myhome/`, `internal/`, `hlog`, `pkg/version`, `tools/`) and the libraries that must not depend on it, each usable on its own: `pkg/shelly`, `pkg/devices`, `pkg/sfr`, `pkg/beem`, `pkg/roomba`, `pkg/tapo`, `pkg/ubus`.
+
+- **Do not add a `go.mod`** for app code or a new tool: a new package under the root module needs nothing. A new `pkg/<name>` library gets its own module only if it must not import the app: add it to `go.work`, to the `replace` directives of every module that imports it, and to `.github/dependabot.yml`.
+- **A library module never imports the root module** (not `hlog`, `internal/...`, `myhome/...`, `pkg/version`): take a `logr.Logger`, an `fs.FS` or a small interface from the caller instead. `make check-boundaries` (`go run ./tools/modules check`) (also run by `make test` and CI) fails otherwise.
+- Libraries reach each other through `replace` directives in their `go.mod` (`=> ../devices`), so `GOWORK=off go build ./...` and `go mod tidy` work in every module. `make tidy` upgrades all of them.
+- Plan and rationale: `docs/359-module-collapse-plan.md`.
 
 ### Binary
 
@@ -189,6 +224,30 @@ the status board: post an update whenever a gate opens or closes, a measurement 
 decision changes, using explicit state words (new / pending / implementing / verifying / discarded /
 closed-by-PR / blocked). Do not post when nothing changed.
 
+### This repository is public — keep the house's network details out of it
+
+Everything written here, in issues, in PR descriptions, in review comments and in commit messages is
+public, and it stays public: GitHub keeps a PR's earlier commits reachable after a force-push, and an
+issue's edit history shows earlier versions of its body. So **never publish**:
+
+- Wi-Fi SSIDs, access-point BSSIDs or MAC addresses, and access-point makes and models;
+- public IP addresses or public DNS names of the NAS or other infrastructure. Private-range addresses
+  (`192.168.*`) and `.local` names (FQDNs such as `<host>.local`) are fine: they are the same in every
+  household and are not reachable from outside;
+- Wi-Fi or any other passwords, even partially;
+- per-device signal readings or exact outage times for security-relevant devices (gate, doors,
+  locks), which together describe when and how they can be cut off.
+
+Write generic terms instead ("outdoor AP", "internal AP", "the critical devices", "the evening of
+2026-10-31") and keep the details in the owner's private notes. Facts already published (Shelly device
+ids and names) need not be removed.
+
+**Check before publishing.** Grep a document for these items before committing it, and redact first:
+removing them afterwards does not remove them from GitHub. Worked example, 2026-11-05 (#654, #655): the
+first push of the observability study named the gate devices, the outdoor AP's make and model, exact
+outage times and the NAS's monitoring state; the redaction came one commit later, so the original stays
+reachable in the PR's history.
+
 ### `events.db` is the long-term record — query it before asserting a rate
 
 The daemon persists every device event to a SQLite database, so **how often something actually
@@ -221,6 +280,11 @@ SELECT date(ts,'unixepoch','localtime') d,
 FROM events WHERE device_id='shellypro1-ec62608c0230'
 GROUP BY d HAVING prot>0 OR rest>0 ORDER BY d;
 ```
+
+**"Did the script crash or restart?"** There is no script start/stop/crash event. A `config_changed`
+at an unexpected time marks a script (re)start whose init ran, and a `pool.run_window` ~10 s later
+marks init completing; the proxies, the `cfg_rev` calibration table and the lossiness caveat are in
+`.claude/skills/shelly/references/api.md` ("After the fact"). Query them before touching hardware.
 
 **Worked example, #523 (2026-08-27).** An issue claimed a safety fact could go stale "indefinitely"
 because an input edge might be missed, and a fix was designed, briefed, implemented, reviewed and
@@ -263,15 +327,24 @@ The discipline that made this recoverable:
 
 ### NAS operational facts
 
-- **`myhome.service` restarts every 6 hours by design** — the packaged unit sets
-  `RuntimeMaxSec=21600`. So `NRestarts` climbing is expected, not a crash loop; check
-  `ExecMainStatus`/`Result` before treating it as one. Each restart triggers a rediscovery burst of
-  ~41 `device.online` events, roughly **164/day**, which is a large share of what #499 investigates.
+- **`myhome.service` restarts every 2 days by design** — the packaged unit sets
+  `RuntimeMaxSec=172800` (it was 6 hours / `21600` until #695). So `NRestarts` climbing is expected,
+  not a crash loop; check `ExecMainStatus`/`Result` before treating it as one. Each restart
+  triggers a rediscovery burst of ~41 `device.online` events: roughly **~20/day** at the 2-day
+  cadence (it was ~164/day at 6 h, which inflated what #499 investigates; figures measured before
+  2026-11 must be divided accordingly). The old 6-hour restart was **masking a goroutine leak**
+  (~+4/h of `net/http.(*persistConn)` pairs from unclosed response bodies and a per-request HTTPS
+  transport, #695), so a long-lived daemon is only trustworthy once the 2-day goroutine watch of
+  #695 has passed.
+- **NAS drop-in to remove after #695.** `/etc/systemd/system/myhome.service.d/no-runtime-max.conf`
+  (`RuntimeMaxSec=infinity`, added 2026-11-03 to observe the daemon beyond 6 h) overrides the
+  packaged value. Once the fixed build is installed and the #695 2-day watch is over, delete it and
+  run `systemctl daemon-reload` so the packaged 2-day restart applies again.
 - **The journal is `Storage=volatile`** and the daemon is chatty enough to rotate it away within
   ~15 minutes. **NAS post-mortem evidence does not survive** — use `events.db` (see above), which does.
 - **`sqlite3` is not installed on the NAS.** Query `events.db` with `python3`'s `sqlite3` module
   against `file:/var/lib/myhome/events.db?mode=ro` instead.
-- **`myhome-update.timer`** installs whatever `releases/latest` resolves to, nightly (00:00), so a
+- **`myhome-update.timer`** installs whatever `releases/latest` resolves to, nightly (04:30 since #661; it was 00:00 before, colliding with the midnight timers), so a
   hand-installed binary or a draft release is overwritten — with a *downgrade* if `releases/latest`
   is older (measured 2026-10-20: a hand-built 0.12.4-lux1 was replaced by 0.12.4 at midnight). To
   keep a different build on the NAS, disable (or mask) the timer first and re-enable it once that
@@ -279,17 +352,93 @@ The discipline that made this recoverable:
 - **`dpkg -i` runs the package's postinst, and that is not just a binary swap.** `update.sh` itself
   only fetches the `.deb` and runs `dpkg -i`, but the postinst then (a) runs
   `myhome ctl shelly script update '*'`, pushing the packaged scripts to **every known device that
-  already has the script loaded** whose KVS version marker (`script/<name>` = sha1 of the packaged
-  source) differs — that includes the production pool pump if it carries a hand-deployed build;
+  already has the script loaded** whose KVS version marker (`script/<name>`, **without** the `.js`
+  suffix, e.g. `script/blu-publisher`, = sha1 of the packaged unminified source) differs, or is
+  missing **and** the installed code differs from the packaged one (since #897 a missing marker
+  triggers a one-time `Script.GetCode` comparison: identical code only gets its marker written,
+  `marker-restored`; unreadable code is left alone, `skipped`). Before #895 the key was `script/<name>.js`, which Gen3 firmware rejects (dots); the
+  legacy key is still read as a fallback and its value copied to the new key (never for
+  `pool-pump.js`), but not deleted until a later release. Since #863 it **never uploads `pool-pump.js`** (that needs `--include-pump`, by hand),
+  runs a `--dry-run` first, and appends both runs to `/var/lib/myhome/script-update.log`, one line
+  per device and script (`up-to-date`, `updated (old -> new)`, `marker-restored`, `refused`,
+  `not-packaged`, `skipped`, `failed: <reason>`);
   (b) `systemctl reenable`s **both** timers, so a merely *disabled* update timer comes back (a
   *masked* one makes postinst fail, see below); (c) prompts for credentials and rewrites
-  `/var/lib/myhome/.env` when stdin is a tty and `DEBIAN_FRONTEND` is not `noninteractive`. There is
-  no dry-run; to preview (a), compare each device's `script/<name>` KVS value with `sha1sum` of the
-  packaged `internal/shelly/scripts/<name>`.
+  `/var/lib/myhome/.env` when stdin is a tty and `DEBIAN_FRONTEND` is not `noninteractive`. To
+  preview (a), run `myhome ctl shelly script update --dry-run '*'` (reads `Script.List`, the
+  markers and, for a script without a marker, its code; writes nothing; on a binary older than #863, compare each device's `script/<name>.js` (or, since #895, `script/<name>`) KVS value with
+  `sha1sum` of the packaged `internal/shelly/scripts/<name>.js`).
 - Pool provisioning (`Setup`/`AddDevice`/`UpdateDevice`) is reachable **only** from `myhome/ctl/pool/`,
-  never from the daemon; the daemon's auto-setup applies solely to devices lacking `watchdog.js` as
-  script #1. A `dpkg` exit code of 1 with state `iF` is expected while the timer is masked: postinst
-  tries to enable it, systemd refuses, everything before that has already succeeded.
+  never from the daemon; the daemon's auto-setup applies to any Gen2 device whose KVS marker
+  `script/setup/done` is missing (`IsDeviceSetUp`, called from `myhome/devices/impl/manager.go`; the
+  marker is defined in `internal/myhome/shelly/setup/setup.go`), not only to devices lacking
+  `watchdog.js`; a daemon with an empty DB treats every device as new (#700). A `dpkg` exit code of 1 with state `iF` is expected while the timer is masked: postinst
+  tries to enable it, systemd refuses, and it **aborts there**. Binary, unit file and the daemon
+  restart have already happened, but the steps *after* the timer handling have **not** run
+  (measured 2026-11-06, v0.13.3): the `myhome ctl shelly script update '*'` push and the
+  `myhome-db-backup.timer` re-enable. Run them by hand as root, as postinst would:
+  `sudo /usr/bin/myhome ctl --wait 180s shelly script update '*'` and
+  `sudo systemctl enable --now myhome-db-backup.timer`. Also remove any local
+  `myhome.service.d/` override (e.g. `no-runtime-max.conf`) and `systemctl daemon-reload`, or the
+  packaged `RuntimeMaxSec` is silently overridden.
+- **Test locally with a side instance before upgrading the NAS (default procedure since 2026-11-21).**
+  The NAS runs the house, so it is the last place to find out a release misbehaves. Before any
+  `dpkg -i` on it, have a **side agent** run the release as a **local side instance connected to
+  the home broker**, using the existing launcher and not a hand-made command line:
+  `python3 -I scripts/myhome-local-daemon.py`, run from a worktree checked out at the tag under
+  test (it builds that checkout). The launcher first mirrors the devices known by the main
+  instance (`ctl --instance myhome db export` from the main daemon over MQTT, read-only, then
+  `ctl --instance local db import` into the side instance's own database), then runs the daemon as
+  instance `local` with the #700 read-only flags (no auto-setup, no reconcile, no mDNS publishing,
+  no weather publisher...), so it does not write to devices. Never start a side daemon with a
+  hand-built command line: a default `daemon run` on the real broker runs every service, including
+  ones that act on devices and publish retained topics.
+  Measure what the change touches (e.g. how long the side daemon takes to answer `ctl` RPC, which
+  the launcher shows as its "not answering yet (n/20)" probe lines) and compare with the version
+  currently on the NAS. Do not try a loopback-only network namespace instead: the daemon's own MQTT
+  client resolves its broker through the mDNS resolver (`internal/myhome/net/resolver.go`), which
+  needs a default gateway and a multicast-capable interface, so startup fails (measured 2026-11-21;
+  `unshare -rn` is also refused on the maintainer's workstation).
+  Exceptions, where the real broker or proxy is the thing under test: changes to MQTT or proxy
+  behaviour. State the exception and its rollback (the previous release's `.deb`, checksum-verified)
+  before installing. Measured motivation, 2026-11-21: v0.14.1 installed on the NAS and its daemon
+  never answered `ctl` RPC for 15 minutes (v0.14.0 answered in ~80 s), which took a rollback to
+  find out.
+- **Small operational gotchas (2026-11-21).** A device can take a **new DHCP address after a
+  reboot** (the pump went `.64` -> `.61`): address devices by their `.local` name, and when one
+  "disappears" re-resolve the name before concluding it is off the network. #861-style PRs are
+  merged with **merge commits** here: to backport, cherry-pick the PR's feature commit, not the merge
+  (`git cherry-pick -x <commit>`; a merge commit fails without `-m`). Over `ssh`, `pkill -f <pattern>`
+  matches the ssh command line itself and kills the session: put watchers in a script file and match
+  on its name. Never `select *` from `vacuum_robots`/`vacuum_regions` (robot id and credentials):
+  name the columns.
+- **A draft release is validated as a whole, through a real package installation** — once the local
+  test above is green. Install the
+  draft's `.deb` for the host's architecture (`dpkg -i`, `DEBIAN_FRONTEND=noninteractive`, after
+  verifying its checksum) and run the postinst follow-ups above. Do not validate a draft by
+  hand-copying its binary, units or scripts. **Correction, measured 2026-11-21 (#863): the script
+  push is NOT a no-op on devices that are up to date.** A second `script update '*'` minutes after
+  the first re-uploaded `watchdog.js` on ~31 devices and `pool-pump.js` on the production pump, whose
+  script then stopped with `out_of_memory` until the device was rebooted (heap peak at the Pro1
+  ceiling, #864). Causes found in the code (#863, desk analysis, not yet reproduced on hardware): a
+  confirmation-gap upload never wrote the marker; a failed marker write was only logged; and the
+  postinst's single `--wait 180s` deadline across every device (all run in parallel) could cut an
+  upload after `Script.Stop` or before its marker write. Since #863 that section is detached from the
+  deadline and a missed marker is reported as `failed`. So: **do not run `script update '*'` after an install** unless the release changes
+  device scripts (`git diff <old> <new> -- internal/shelly/scripts` is empty for a broker or daemon
+  change: then skip the push entirely), never run it blind, and before any push capture the pump's
+  before-state (`Script.GetCode`, `KVS` list, status) and check its relay is OFF outside its run
+  window. Installing an *individual* binary, script or config file
+  over SSH or the CLI is fine for development and debugging, but it does not count as having tested
+  the release. Before the push, only check what is device-specific: the production pump relay is OFF
+  and the time is outside its 23:00-00:30 winter window (#661).
+
+### Pushing from a worktree: `cd <worktree> && git push`, never `git -C <dir> push`
+
+Agents push with `cd <worktree> && git push -q -u origin <branch>`. The `git -C <dir> push ...` form is
+**denied** in the permission rules: it slips past every `git push` pattern (allow, ask and deny), so it
+would bypass the push guards that keep agents from pushing to `main` or release branches. `git -C <dir>`
+remains fine for read-only and local commands (`status`, `log`, `diff`, `add`, `commit`, `fetch`).
 
 ### Sub-agents
 
@@ -308,7 +457,19 @@ When launching a sub-agent, give it exactly one of these and say which:
 Live-device measurements (`mem_peak`, RPC responses, event-DB queries) and negative results must be
 written down as they are obtained. Re-deriving them means re-touching real hardware.
 
-Sub-agents must not `git push` or open PRs — the coordinator does that from the sub-agent's worktree.
+Sub-agents commit in their own worktree and must not `git push` or open PRs. The coordinator pushes
+the **branch ref** from its own worktree (`git push origin <branch>`, `gh pr create --head <branch>`).
+Never use `git -C <sibling worktree>`, `--git-dir`/`--work-tree`, or a `/usr/bin/git`-style
+workaround: a worktree-isolated session's built-in guard refuses them (sibling worktrees under
+`.claude/worktrees/` count as "the shared checkout"). Avoid branch names with a `git` or `git-*` path
+segment, and heredocs in git commands — both are refused too. Uncommitted work in a sibling cannot be
+read or committed by an isolated coordinator: ask the agent (`SendMessage`) to commit first.
+
+**Recovering a dead agent's uncommitted work** (agent gone, nothing to `SendMessage`): the isolation
+guard cannot be disabled, but it only applies to worktree-isolated sessions. Do the recovery from a
+non-isolated context — a normal terminal, or a Claude Code session started in the main checkout — where
+`git -C <agent worktree> status` / `add` / `commit` are allowed. Commit on a branch there, then push
+and open the PR as usual. Do not try to get around the guard from inside an isolated session.
 
 #### Running tests in a sub-agent
 
@@ -358,7 +519,8 @@ itself in its final report.
 silence — look at what the work itself shows, in this order, before concluding anything:
 
 1. `git log` on its branch, and whether the branch head has moved since you last looked;
-2. its worktree (`git -C <worktree> status`);
+2. `git diff <base>..<branch>` (committed work only — an isolated coordinator cannot run git inside a
+   sibling worktree, so ask the agent to commit if you need to see more);
 3. its progress file's modification time, not just its contents — a file whose last line reads
    "next: X" may simply mean X is in progress.
 
@@ -395,6 +557,7 @@ is re-derived from measurement rather than guessed.
 - **Non-trivial tasks**: create a plan file under `docs/` before writing code; mark each phase done before starting the next; commit plan updates alongside the implementation.
 - **Resilience — internet-optional**: the system must remain fully operational on the local network when the internet is unreachable. Features that use remote sources (weather, cloud APIs, firmware checks) must time out and degrade gracefully; they must not block or break local operation. Always add a timeout and a fallback/no-op path before shipping any code that calls an external URL.
 - **Resilience — daemon-optional per device**: each Shelly device must continue operating normally when the `myhome` daemon is down. Cross-device automation flows (device A triggers device B via the daemon) may pause during an outage, but no device's core function may depend solely on the daemon. Before moving logic from a device script into the daemon, explicitly document the degraded mode in the PR description.
+- **Device state is pushed, never polled**: no timers or render paths that RPC a device for state; derive from events in the daemon; device-side publishes need a heap measurement. See AGENTS.md "Rule 3".
 
 ### Shelly JavaScript
 
@@ -413,3 +576,9 @@ Shelly runs a modified Espruino (ES5, no hoisting, limited ES6). Violations belo
 - **Storage**: Use `Script.storage` for script-internal data, `KVS` for external config, in-memory vars for cache. See AGENTS.md "Data Storage Patterns".
 - **Timer limits**: Use single recurring timer with task queue for sequential async ops to avoid exhausting 5-timer limit. See AGENTS.md "Resource Limit Workarounds".
 - **Async state rebuild guard**: When a multi-step async chain rebuilds shared state (e.g. KVS.List → N×KVS.Get), set a `STATE.reloading` flag and have event handlers that read that state defer themselves via `queueTask` instead of silently dropping work. Clear the flag in every exit path (normal, empty-result, error). See AGENTS.md "Defer Incoming Events During Multi-Step Async State Updates".
+
+## Home network
+
+Home devices (the NAS, the home display) and their SSH MCP servers are described in the owner's private
+notes, `~/.claude/home-network/devices.md` on the owner's machines. This repository is public: never write
+public addresses or public DNS names here. Private-range addresses (`192.168.*`) and `.local` names are allowed.

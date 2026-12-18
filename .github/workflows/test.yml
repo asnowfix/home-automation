@@ -9,6 +9,9 @@ on:
     branches:
       - main
       - v[0-9]+.[0-9x]+.x
+      # Long-running campaign integration branches (e.g. campaign/681-kiosk-ui)
+      # get the same build/test gate as main (#681).
+      - campaign/**
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -18,9 +21,9 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v7
         with:
-          go-version: '1.25.x'
+          go-version: '1.26.x'
         env:
-          GOTOOLCHAIN: go1.25.3
+          GOTOOLCHAIN: go1.26.12
       - name: Run tests with coverage
         run: make cover
       - name: Per-package coverage summary
@@ -36,8 +39,8 @@ jobs:
         run: ./scripts/check-coverage.sh "$(cat .coverage-min)"
 
   # Additive visibility only — never blocks merging. Computes the PR
-  # branch's aggregate coverage against its base branch's (main, or a
-  # release branch like v0.11.x for a backport PR) so a reviewer can see at
+  # branch's aggregate coverage against its base branch's (main, a
+  # release branch like v0.11.x for a backport PR, or a campaign/** branch) so a reviewer can see at
   # a glance whether a PR moved the needle, without running `make cover`
   # locally on both branches themselves.
   #
@@ -57,9 +60,9 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v7
         with:
-          go-version: '1.25.x'
+          go-version: '1.26.x'
         env:
-          GOTOOLCHAIN: go1.25.3
+          GOTOOLCHAIN: go1.26.12
       - name: Coverage on PR branch
         run: |
           make cover
@@ -106,9 +109,9 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v7
         with:
-          go-version: '1.25.x'
+          go-version: '1.26.x'
         env:
-          GOTOOLCHAIN: go1.25.3
+          GOTOOLCHAIN: go1.26.12
       - name: Generate assets (host-native — must not be cross-compiled)
         run: make generate
       - name: Cross-compile arm64 binary

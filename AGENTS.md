@@ -44,7 +44,7 @@ These principles ensure resilience, privacy, and independence from third-party s
 
 ### Resilience Rules for Agents
 
-Two rules must hold for every change. Check them before marking a task done.
+Three rules must hold for every change. Check them before marking a task done.
 
 #### Rule 1 — Internet-optional
 
@@ -67,6 +67,21 @@ Each Shelly device must keep operating normally when the `myhome` daemon is down
 - When refactoring logic from a device script into the daemon, the PR description must name the degraded mode explicitly.
 
 **Violation examples**: moving a script's keep-alive timer into a daemon goroutine; making a device's switch behaviour depend on a live RPC call to `myhome/rpc`; removing a device-side fallback because "the daemon handles it now".
+
+#### Rule 3 — Devices push state; nobody polls devices
+
+Fresh device state reaches the daemon and the UI by push: device notifications on `<id>/events/rpc`, the device's own `<id>/status/...` and `<id>/online` topics, and retained topics the daemon publishes under `myhome/<domain>/<device-id>/status`. It never arrives by periodic RPC to a device.
+
+- **No timers that read device state.** Do not add a ticker, `hx-trigger="every ..."` or retry loop that results in an RPC to a device to learn its state. Config *writes* that heal drift (the hourly reconcile) are not state reads and are out of scope.
+- **No device RPC on the render path.** UI fragments render from daemon memory only. If a value is not in memory, render it as unknown. Do not fetch it.
+- **One forced refresh is allowed, at daemon start.** Explicit user actions (a Refresh button, `myhome ctl ...`) are allowed too. Neither is polling.
+- **Projection before publication.** If a value can be derived from an event the device already emits, derive it in the daemon (zero device heap). A device-side `MQTT.publish` or a new event field is a last resort. It is acceptable only for a value no event carries, and only with a measured `mem_peak` before and after, on the target hardware. Pool Pro1 scripts are at the heap limit (#474, #433).
+- **Retained topics carry their own age.** Every daemon-published status payload is JSON with a `ts` field (Unix seconds, the time the state was determined). Consumers decide staleness from `ts`, never from receipt time.
+- **Browsers cannot read MQTT.** The daemon relays state to pages by SSE invalidation plus an htmx re-fetch (see `docs/design/682-retained-state.md`, "Relay pattern").
+
+**Status: a target, not today's behaviour.** The polling paths inventoried in `docs/design/682-retained-state.md` still exist and are being retired under #682, and the `myhome/<domain>/<device-id>/status` topics arrive in a later step. Do not add new polling, and do not retire an existing path outside that sequence.
+
+Before proposing to retire a polling path, check whether it is the only source of some field. Before proposing a device-side publish, state the observed rate of the problem it solves (`events.db`).
 
 ---
 
@@ -133,25 +148,35 @@ authorized.
 
 **CRITICAL**: Every new feature MUST include incremental unit test cases.
 
-#### Sub-agents: do NOT background `make test` — commit first (see issue #432)
+#### Sub-agents: never run `make test` in the foreground, never end the turn waiting (see issue #432)
 
-`make test` is slow here (`internal/shelly/scripts` alone ~183s, full run several minutes), which
-tempts agents into `run_in_background: true`. **Do not do this if you are a sub-agent.** Observed 4
-times out of 8 agent runs: the agent backgrounds the test, ends its turn to wait for the completion
-notification, and never resumes — so its work is left **uncommitted** and its final report,
-measurements and caveats are lost, even though the tests passed.
+CLAUDE.md is authoritative here (sections "The suite now outlives a foreground command" and
+"Running tests in a sub-agent"); read them. In short, two failure modes pull in opposite directions
+and the rules below avoid both:
+
+- The full suite now outlives the harness's 600 s foreground `Bash` cap, so a **foreground**
+  `make test` kills the agent mid-run (work uncommitted, no report).
+- Backgrounding the run and then **ending the turn** to wait for the notification stalls the agent
+  for good: observed 4 times out of 8 agent runs (#432), the work was left uncommitted and the
+  report, measurements and caveats were lost, even though the tests passed.
 
 Rules for sub-agents:
 
 1. **Commit your work BEFORE running the full test suite.** Then a stall costs you the report, never
    the code.
-2. **Run `make test` in the foreground** with a generous timeout. Use `go test ./path/...` on a
+2. **Never run `make test` in the foreground.** Start it with `run_in_background` writing to a file,
+   then poll that file with separate, short `Bash` calls within the same turn (a single long poll
+   loop is itself a foreground command and dies at 600 s). Read results by grepping
+   (`^(--- FAIL|FAIL|ok )`), and report the run's wall-clock duration. Use `go test ./path/...` on a
    single package for fast iteration and save the full `make test` for the end.
-3. Do not end your turn waiting on a background task.
+3. **Never end your turn while the run is in progress**; keep polling until it finishes or your
+   overall time budget is spent, then report what you have.
 
 If you are the **coordinating** agent and a sub-agent reports "waiting for the background test run",
-treat it as finished: review its worktree (`git -C <worktree> status` / `diff`), run the
-verification yourself, and commit on its behalf. Do not re-launch it — the work is usually already
+treat it as finished: review its branch (`git log <branch>`, `git diff <base>..<branch>`), run the
+verification yourself, and have it commit first (`SendMessage`) if work is uncommitted — never
+`git -C <sibling worktree>`, which the isolation guard refuses. If the agent is dead, recover its
+work from a non-isolated terminal or a session started in the main checkout (see CLAUDE.md). Do not re-launch it — the work is usually already
 complete and correct.
 
 #### Testing Requirements
@@ -493,6 +518,24 @@ func doUpload(ctx context.Context, log logr.Logger, via types.Channel, device de
 - `--no-minify`: Do not minify script before upload (recommended for Shelly)
 - `--force`: Force re-upload even if version hash matches
 - `--verbose`: Enable verbose logging
+- `--dry-run` (on `script update`, #863): report what would be uploaded, reading only `Script.List`
+  and the `script/<name>` markers (dotless since #895; the legacy `script/<name>.js` is read as a fallback); nothing is stopped, written or started.
+  For a loaded script with **no** marker it also reads the installed code (`Script.GetCode`) and
+  reports `would-mark` or `would-update`.
+- **Missing-marker catch-up** (on `script update` and `script upload`, #897): a loaded script with
+  no marker (the device answered "not found" on both keys, not an unreadable marker) is not
+  re-uploaded blindly. Its installed code is read once and compared byte for byte with the packaged
+  source, as is or as the uploader minifies it (`pkg/shelly/script.PrepareCode`). Identical: only
+  the marker `script/<name>` is written (sha1 of the packaged source) and read back, outcome
+  `marker-restored`; no stop, no upload. Different: normal upload. Code unreadable: nothing is
+  uploaded or written, outcome `skipped` (not a failure; the next run retries). Empty installed code
+  never matches (#449). `--force` skips the comparison and uploads; `pool-pump.js` is never read
+  (it keeps the `--include-pump` guard and gets no marker without an upload). A script that has a
+  marker costs one `KVS.Get`, as before: only a missing marker triggers the download.
+- `--include-pump` (on `script update`, #863): `pool-pump.js` is guarded and never uploaded (not even
+  started) by `script update` without it. With it, every relay must be off, the replaced code is
+  saved to `--backup-dir` (default `.`) and put back if the upload fails or the new script is not
+  running cleanly after its start (e.g. `out_of_memory`).
 - `--local-scripts-dir <dir>` (on `script upload` / `script update`, issue #457): load `<dir>/<name>`
   instead of the embedded copy when a same-named file exists there, so a one-line edit can be
   uploaded without a full `go build`. Flat directory only — no subdirectories, no path traversal.
@@ -591,6 +634,15 @@ The packaging workflow uses `git describe` to determine the version. For this to
 2. The workflow must check out the tag (not the branch)
 3. Use `ref: ${{ github.event.ref }}` in checkout action
 
+#### Latest-release marker
+
+GitHub's `releases/latest` follows creation time, not version. The NAS `myhome-update.timer` (nightly 00:00) installs whatever it resolves to, so a backport release on an older minor line (e.g. `v0.12.x`) that takes "Latest" makes the NAS downgrade (seen with `v0.12.8` over `v0.13.0`; tracked in #583).
+
+- Publish older-line releases with `--latest=false`.
+- After every release or backport merge, run `gh api repos/asnowfix/home-automation/releases/latest --jq .tag_name` and confirm it is the highest line the NAS runs. Repair with `gh release edit <tag> --latest`.
+- Merging into a `vX.Y.x` branch runs `auto-tag-patch` (`make test`, then tag); `Package and Release` then creates the release as a Draft, and a Draft does not count as Latest.
+- Other sessions may merge backports concurrently (#621): check `gh pr list` and `gh run list` before tagging by hand.
+
 ---
 
 ## Configuration Management
@@ -686,6 +738,16 @@ Examples:
 - `temperatures.port` → `MYHOME_TEMPERATURES_PORT`
 
 ---
+
+## Handling Secrets
+
+The NAS credentials live in `/var/lib/myhome/.env` (mode 0600, root): `MYHOME_VACUUM_BLID`, `MYHOME_VACUUM_HOST`, `MYHOME_VACUUM_PASSWORD`, `MYHOME_IROBOT_EMAIL`, `MYHOME_IROBOT_PASSWORD`.
+
+- Never print, log or paste a password, token or the robot's local password, and never ask the owner to type the iRobot account password into a chat or issue. The owner edits these files themselves.
+- Check an `.env` by key names only: `grep -o -E '^MYHOME_[A-Z_]+=' <file>`. Never show values; compare values without printing them.
+- Tests of credential code use test values and temporary files, never the real ones.
+- Confirm with the owner before deleting a secrets file.
+- Packaging scripts must not wipe a stored secret on a blank answer (fixed in #629).
 
 ## Project Structure
 
@@ -818,6 +880,12 @@ mac, err := blu.ResolveMac(ctx, identifier)
   - `blu-publisher.js`: BLE to MQTT publisher
   - `watchdog.js`: MQTT connection watchdog
 
+### Setup: channel choice and Matter
+
+- **Channel.** `setup` talks to a device over **HTTP when it has an address**, and over MQTT only for a device known by id alone. `IsMqttReady()` means *our* broker client is connected, not that the device is on the broker: a brand-new device (MQTT not yet configured, which is what `setup` is for) never answers on `myhome/rpc` (#963).
+- **HTTP status errors are not connectivity failures.** A device answering 4xx/5xx is reachable; `shttp` returns a `*StatusError` and keeps the host. Only transport errors trigger host re-resolution and the MQTT fallback.
+- **Matter.** Matter takes a large share of the scarce RAM, so setup **disables it on every device that exposes it**. A device without Matter simply lacks the `Matter.*` API (listed in `Shelly.GetDeviceInfo`). A failure of the Matter step is therefore **non-fatal**: it is logged and setup continues. Observed once (2026-12-12, #963): `Matter.SetConfig` answered HTTP 500 right after the firmware update in the same run and succeeded on the next run, so expect a transient failure there.
+
 ### Command Structure
 
 - `myhome/ctl/shelly/script/`: Shelly script management commands
@@ -829,7 +897,7 @@ mac, err := blu.ResolveMac(ctx, identifier)
 
 ### Developer Tools
 
-One-off Go programs in `tools/`. Each is its own workspace module — always add new ones with `go work use ./tools/<name>`. Run from the repo root.
+One-off Go programs in `tools/`. They are part of the root module (no `go.mod` of their own). Run from the repo root.
 
 | Tool | Purpose |
 |---|---|
@@ -974,7 +1042,7 @@ One paragraph.
 ### Go Test Suite
 
 `make test` is the canonical way to run the full test suite.  It runs
-`go test ./...` on the root module and then on every sub-module listed in
+`go test ./...` on the root module and then on every library module listed in
 `go.work`, so no module is silently skipped.
 
 **Rule: any new test command must be wired up in both places:**

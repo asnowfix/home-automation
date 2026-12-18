@@ -166,15 +166,7 @@ func DeviceToView(ctx context.Context, d *myhome.Device) DeviceView {
 	}
 
 	// Check for heater script
-	hasHeater := false
-	if d.Config != nil {
-		for _, s := range []*pkgshelly.ScriptInfo{d.Config.Script1, d.Config.Script2, d.Config.Script3, d.Config.Script4} {
-			if s != nil && s.Name == "heater.js" {
-				hasHeater = true
-				break
-			}
-		}
-	}
+	hasHeater := hasHeaterScript(d)
 
 	// Check for temperature capability
 	hasTemp := strings.HasPrefix(d.Id(), "shellyht-")
@@ -381,4 +373,17 @@ func RenderIndex(ctx context.Context, w io.Writer) error {
 		Version: ctx.Value(global.VersionKey).(string),
 	}
 	return indexTmpl.Execute(w, data)
+}
+
+// hasHeaterScript reports whether the device's config lists a script named heater.js.
+func hasHeaterScript(d *myhome.Device) bool {
+	if d.Config == nil {
+		return false
+	}
+	for _, s := range []*pkgshelly.ScriptInfo{d.Config.Script1, d.Config.Script2, d.Config.Script3, d.Config.Script4} {
+		if s != nil && s.Name == "heater.js" {
+			return true
+		}
+	}
+	return false
 }

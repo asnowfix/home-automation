@@ -176,6 +176,7 @@ func newMux(ctx context.Context, log logr.Logger, resolver mynet.Resolver, db De
 	mux.HandleFunc("/htmx/devices", htmxHandler.DeviceCards)
 	mux.HandleFunc("/htmx/device/", htmxHandler.DeviceCard)
 	mux.HandleFunc("/htmx/rooms", htmxHandler.RoomsList)
+	mux.HandleFunc("GET /htmx/heaters", htmxHandler.Heaters)
 	mux.HandleFunc("GET /htmx/room/{id}", htmxHandler.RoomPage)
 	mux.HandleFunc("GET /htmx/room/{id}/vacuum", htmxHandler.RoomVacuum)
 	mux.HandleFunc("GET /htmx/room/{id}/clean-card", htmxHandler.RoomCleanCard)

@@ -235,10 +235,23 @@ func OnValue(ctx context.Context, log logr.Logger, sd *shelly.Device, switchId i
 // the polarity has not been resolved yet (or was invalidated by a kvs_rev
 // change); a key the device reports absent is known, and means "true".
 func OnValueCached(deviceId string, switchId int) (on bool, known bool) {
+	return onValueCached(deviceId, switchId, true)
+}
+
+// HeaterOnValueCached is OnValueCached for a device running heater.js, which
+// treats a missing normally-closed key as true (its CONFIG default), so the
+// relay's "on" value is false there. Reads only the cache, never the device.
+func HeaterOnValueCached(deviceId string) (on bool, known bool) {
+	return onValueCached(deviceId, 0, false)
+}
+
+// onValueCached implements both; absentOn is the "on" value for a key the
+// device reported absent.
+func onValueCached(deviceId string, switchId int, absentOn bool) (on bool, known bool) {
 	kv, state := kvs.Peek(deviceId, string(myhome.NormallyClosedKey))
 	switch state {
 	case kvs.PeekAbsent:
-		return true, true
+		return absentOn, true
 	case kvs.PeekFound:
 		return parseOn(kv.Value, switchId)
 	}

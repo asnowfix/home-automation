@@ -39,6 +39,10 @@ asking:
 2026-08-30 for script experiments: upload, start, stop and delete scripts, and write KVS under the
 script's own prefix.
 
+**Reboot at any time.** Granted by the maintainer (2026-11-29): `development` may be rebooted at any
+hour, to take `mem_peak` measurements or for any other study. It is not wired to any light or
+actuator, so a reboot has no physical consequence. This grant does not extend to any other device.
+
 **Restoration is a hard obligation.** Its baseline is `watchdog.js` (id 1) **running**,
 `myhome-link.js` (id 2) **loaded and stopped**, `pool-pump.js` (id 3) **running**. Put it back
 exactly, delete every probe script and every KVS key you added, and verify with `script list` before

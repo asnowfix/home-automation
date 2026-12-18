@@ -100,7 +100,9 @@
         <header class="mh-sec-head">
           <h2 class="title is-4">Devices</h2>
           <span class="mh-pill" data-pill hidden></span>
+          <button class="button" hx-get="/htmx/heaters?range=24h" hx-target="#heaters-timeline" hx-swap="outerHTML">Heater timeline</button>
         </header>
+        <div id="heaters-timeline"></div>
         <div class="mh-grid"
              id="devices-container"
              data-refresh

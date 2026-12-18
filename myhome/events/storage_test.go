@@ -223,3 +223,46 @@ func localMidnightPlusHour(t *testing.T) float64 {
 	midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 	return float64(midnight.Add(time.Hour).Unix())
 }
+
+func TestSwitchTimeline(t *testing.T) {
+	s := newTestStorage(t)
+	ctx := context.Background()
+	rec := func(dev, comp, ev string, ts float64) {
+		t.Helper()
+		if err := s.Record(ctx, Event{Ts: ts, DeviceID: dev, Component: comp, Event: ev, Severity: "info"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rec("a", "switch:0", "switch.on", 100)  // old, superseded by the next
+	rec("a", "switch:0", "switch.off", 200) // seed edge
+	rec("a", "mqtt", "device.online", 150)  // old connectivity, superseded
+	rec("a", "mqtt", "device.offline", 250) // connectivity seed
+	rec("a", "switch:1", "switch.on", 260)  // other component: ignored
+	rec("a", "switch:0", "switch.on", 300)  // in window
+	rec("a", "mqtt", "device.online", 350)  // in window
+	rec("a", "switch:0", "switch.off", 400) // at to: excluded
+	rec("a", "temperature:0", "temperature.change", 320)
+	rec("b", "switch:0", "switch.on", 310) // not requested
+	rec("c", "switch:0", "switch.on", 50)  // seed only
+
+	got, err := s.SwitchTimeline(ctx, []string{"a", "c"}, time.Unix(300, 0), time.Unix(400, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range got {
+		names = append(names, e.DeviceID+":"+e.Event)
+	}
+	want := []string{"c:switch.on", "a:switch.off", "a:device.offline", "a:switch.on", "a:device.online"}
+	if len(names) != len(want) {
+		t.Fatalf("got %v, want %v", names, want)
+	}
+	for i := range want {
+		if names[i] != want[i] {
+			t.Fatalf("got %v, want %v", names, want)
+		}
+	}
+	if got, err := s.SwitchTimeline(ctx, nil, time.Unix(0, 0), time.Unix(1000, 0)); err != nil || got != nil {
+		t.Errorf("no devices: got %v, %v; want nil, nil", got, err)
+	}
+}

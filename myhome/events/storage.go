@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -226,6 +227,62 @@ func (s *Storage) Query(ctx context.Context, q Query) ([]Event, error) {
 		return nil, err
 	}
 	return events, nil
+}
+
+// SwitchTimeline returns what a relay timeline needs for deviceIDs over the
+// window [from, to): the switch:0 switch.on / switch.off edges and the
+// device.online / device.offline events inside the window, plus, per device,
+// the last switch edge and the last connectivity event strictly before from
+// (the seed that gives the state at the start of the window). Results are
+// ordered by ts, then id. Read-only.
+func (s *Storage) SwitchTimeline(ctx context.Context, deviceIDs []string, from, to time.Time) ([]Event, error) {
+	if len(deviceIDs) == 0 {
+		return nil, nil
+	}
+	ph := make([]string, len(deviceIDs))
+	ids := make([]any, len(deviceIDs))
+	for i, id := range deviceIDs {
+		ph[i] = "?"
+		ids[i] = id
+	}
+	in := strings.Join(ph, ",")
+	// The predicates take a table alias so the seed's correlated subquery can reuse them.
+	edge := func(a string) string {
+		return a + `component = 'switch:0' AND ` + a + `event IN ('switch.on','switch.off')`
+	}
+	conn := func(a string) string { return a + `event IN ('device.online','device.offline')` }
+	f, t := float64(from.Unix()), float64(to.Unix())
+
+	var out []Event
+	// Window: both kinds, [from, to).
+	q := `SELECT id, ts, received_at, device_id, component, event, severity, data FROM events
+        WHERE device_id IN (` + in + `) AND ts >= ? AND ts < ? AND ((` + edge("") + `) OR (` + conn("") + `))`
+	args := append(append([]any{}, ids...), f, t)
+	if err := s.db.SelectContext(ctx, &out, q, args...); err != nil {
+		s.log.Error(err, "Failed to query switch timeline window")
+		return nil, err
+	}
+	// Seeds: the last event of each kind per device before from.
+	for _, kind := range []func(string) string{edge, conn} {
+		var seed []Event
+		sq := `SELECT e.id, e.ts, e.received_at, e.device_id, e.component, e.event, e.severity, e.data FROM events e
+            WHERE e.device_id IN (` + in + `) AND e.ts < ? AND (` + kind("e.") + `)
+              AND e.id = (SELECT e2.id FROM events e2 WHERE e2.device_id = e.device_id AND e2.ts < ? AND (` + kind("e2.") + `)
+                          ORDER BY e2.ts DESC, e2.id DESC LIMIT 1)`
+		sargs := append(append([]any{}, ids...), f, f)
+		if err := s.db.SelectContext(ctx, &seed, sq, sargs...); err != nil {
+			s.log.Error(err, "Failed to query switch timeline seed")
+			return nil, err
+		}
+		out = append(out, seed...)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Ts != out[j].Ts {
+			return out[i].Ts < out[j].Ts
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out, nil
 }
 
 func (s *Storage) Purge(ctx context.Context, before time.Time) (int64, error) {

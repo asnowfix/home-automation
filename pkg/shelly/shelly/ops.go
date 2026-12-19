@@ -139,8 +139,16 @@ func DoUpdate(ctx context.Context, via types.Channel, d types.Device, stage stri
 	return err
 }
 
+// DoReboot reboots the device over the default channel.
 func DoReboot(ctx context.Context, d types.Device) error {
-	_, err := d.CallE(ctx, types.ChannelDefault, string(Reboot.String()), nil)
+	return DoRebootVia(ctx, types.ChannelDefault, d)
+}
+
+// DoRebootVia reboots the device over the given channel. Callers that already chose a channel
+// (e.g. setup of a new device that is not on the MQTT broker yet) must use it: the default channel
+// may pick MQTT, which such a device does not answer.
+func DoRebootVia(ctx context.Context, via types.Channel, d types.Device) error {
+	_, err := d.CallE(ctx, via, string(Reboot.String()), nil)
 	return err
 }
 

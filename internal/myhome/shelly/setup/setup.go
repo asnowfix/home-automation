@@ -435,7 +435,11 @@ func rebootIfRequired(ctx context.Context, log logr.Logger, via types.Channel, s
 	}
 
 	log.Info("Rebooting device (required after configuration changes)", "device", deviceId)
-	if err := shelly.DoReboot(ctx, sd); err != nil {
+	// MQTT turned on during setup only takes effect after this reboot, so the device must not be
+	// assumed to be on the broker until it is back. Remember its address: an HTTP transport error
+	// while it is down clears the host, and without a host the channel falls back to MQTT.
+	host := sd.Host()
+	if err := shelly.DoRebootVia(ctx, via, sd); err != nil {
 		log.Error(err, "Failed to reboot device", "device", deviceId)
 		return fmt.Errorf("failed to reboot device: %w", err)
 	}
@@ -449,6 +453,7 @@ func rebootIfRequired(ctx context.Context, log logr.Logger, via types.Channel, s
 	maxRetries := 20 // 20 * 3 seconds = 60 seconds max
 	for i := 0; i < maxRetries; i++ {
 		time.Sleep(3 * time.Second)
+		sd.UpdateHost(host) // no-op when empty (device reached over MQTT)
 		if _, err = system.GetStatus(ctx, via, sd); err == nil {
 			log.Info("Device rebooted successfully", "device", deviceId)
 			break

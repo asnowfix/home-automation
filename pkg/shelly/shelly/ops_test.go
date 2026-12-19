@@ -97,6 +97,20 @@ func TestDoReboot(t *testing.T) {
 	}
 }
 
+// The channel chosen by the caller must reach the device call (#973): setup of a new device
+// reboots over HTTP because the device is not on the MQTT broker yet.
+func TestDoRebootVia(t *testing.T) {
+	d := types.NewFakeDevice()
+	d.SetResult(Reboot.String(), nil)
+
+	if err := DoRebootVia(context.Background(), types.ChannelHttp, d); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if d.Calls[0].Via != types.ChannelHttp {
+		t.Errorf("expected the reboot over HTTP, got channel %v", d.Calls[0].Via)
+	}
+}
+
 func TestGetDeviceInfo(t *testing.T) {
 	t.Run("happy path", func(t *testing.T) {
 		d := types.NewFakeDevice()

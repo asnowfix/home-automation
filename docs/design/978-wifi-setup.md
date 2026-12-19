@@ -262,7 +262,7 @@ Details the decisions leave open, settled here:
 
 - **"Best other main AP, even weak"**: the strongest by median, which may be -100 (not seen).
   `sta1` can name a network the device cannot currently see: the write is allowed.
-- **Roaming threshold**: computed from the chosen networks that were actually seen (median above
+- **Roaming threshold**: computed from the chosen networks that the scans saw (median above
   -100). If only `sta` was seen, use `sta` minus the margin. Example: `sta` -55, `sta1` -72:
   -77. `sta` -60, `sta1` not seen: -65, clamped to -70.
 - **Tie**: equal medians are broken by label order in the configuration, so a plan is
@@ -333,7 +333,7 @@ fresh scan and refuses if the hash differs, so what is written is what was shown
 Confirmed means: `status` is `got ip`, `ssid` is the planned primary's, and the signal is no more
 than 5 dB under `min_rssi` (the reading moves). The device must still be there after a 60 s
 stability window. `confirm_timeout` (default 90 s) is a placeholder until E2 measures how long a
-reconnect and a fallback actually take.
+reconnect and a fallback take.
 
 ### 7.4 Recovery when stranded
 
@@ -396,7 +396,7 @@ writes to them are impossible under rule 7.1: phase 7 would then stop at reporti
   (`setup.go:625-692`). A client may then sit on its backup until it returns (E1).
 - A moved parent changes the client's signal. The check command re-plans.
 - Client limit: 5 per Shelly AP [KB], not measured. The planner never assigns a client to a parent
-  at or above `shelly_ap_max_clients`. E5 measures the real limit if spare devices allow.
+  at or above `shelly_ap_max_clients`. E5 measures the limit if spare devices allow.
 - One hop: the planner only accepts a parent whose last pushed `wifi.ssid` is a main AP. A parent
   that itself fell back to a Shelly AP stops being a candidate. Existing clients are not moved
   automatically. The check command reports them.

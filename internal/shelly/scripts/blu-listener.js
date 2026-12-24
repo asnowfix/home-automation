@@ -147,6 +147,15 @@ function parseSwitchIndex(switchIdStr) {
   return n;
 }
 
+// Lux bound of a follow entry: null (no bound) unless it is a number. A bound
+// that is present but not a number (e.g. "10%", #986) is reported.
+function illuminanceBound(k, value, name) {
+  if (!value || typeof value !== "object" || !(name in value)) return null;
+  if (typeof value[name] === "number") return value[name];
+  log("Ignoring non-numeric", name, "for", k, ":", value[name]);
+  return null;
+}
+
 function onProcessKvsKeyResponse(k, newMap, onComplete, gresp, gerr) {
   if (gerr) {
     log("KVS.Get error for", k, ":", gerr);
@@ -169,8 +178,8 @@ function onProcessKvsKeyResponse(k, newMap, onComplete, gresp, gerr) {
     var value = JSON.parse(gresp.value);
     var switchIdStr = value && value.switch_id ? String(value.switch_id) : null;
     var autoOff = value && typeof value.auto_off === "number" ? value.auto_off : 0;
-    var illumMin = value && typeof value.illuminance_min === "number" ? value.illuminance_min : null;
-    var illumMax = value && typeof value.illuminance_max === "number" ? value.illuminance_max : null;
+    var illumMin = illuminanceBound(k, value, "illuminance_min");
+    var illumMax = illuminanceBound(k, value, "illuminance_max");
     var nextSwitchStr = value && value.next_switch ? String(value.next_switch) : null;
     var nextIdx = parseSwitchIndex(nextSwitchStr);
     var mac = k.substr(CONFIG.kvsPrefix.length);

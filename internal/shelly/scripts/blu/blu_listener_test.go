@@ -9,6 +9,9 @@ import (
 	"context"
 	"encoding/json"
 	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -403,5 +406,73 @@ func TestBluListener_KVSReloadPicksUpNewFollow(t *testing.T) {
 
 	if !ok {
 		t.Fatal("switch:0 not turned on after KVS reload added new follow")
+	}
+}
+
+// TestBluListener_NonNumericBoundIsLogged is the #986 case: a percentage bound
+// is reported and treated as no bound, and the entry stays usable. It reads the
+// script's print() output from os.Stdout, so it must not call t.Parallel().
+//
+// It runs on the goja emulator: it says nothing about stack depth, heap use or
+// the minified script on a real device.
+func TestBluListener_NonNumericBoundIsLogged(t *testing.T) {
+	buf := readBluListenerScript(t)
+	mac := "aa:11:bb:22:cc:77"
+	kvs := bluFollowKVSWithBounds(mac, "switch:0", 0, nil, "10%")
+	// Parsed values that are not objects must be ignored without throwing.
+	kvs["follow/shelly-blu/aa:11:bb:22:cc:78"] = "5"
+	kvs["follow/shelly-blu/aa:11:bb:22:cc:79"] = `"text"`
+	kvs["follow/shelly-blu/aa:11:bb:22:cc:7a"] = "null"
+	state := newBluListenerState(kvs)
+
+	out, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	stdout := os.Stdout
+	os.Stdout = out
+	defer func() { os.Stdout = stdout }()
+	output := func() string {
+		b, _ := os.ReadFile(out.Name())
+		return string(b)
+	}
+
+	ctx, cancel := context.WithTimeout(
+		mqtt.NewContextWithClient(logr.NewContext(context.Background(), testr.New(t)), mqtt.NewMockClient()),
+		10*time.Second,
+	)
+	defer cancel()
+
+	done := runBluListener(ctx, t, buf, state)
+	loaded := waitFor(5*time.Second, 50*time.Millisecond, func() bool {
+		return strings.Contains(output(), "Script initialization complete")
+	})
+
+	injectBluEvent(t, state.EventInjector, mac, 100000, 1) // far above any limit
+	on := waitFor(5*time.Second, 50*time.Millisecond, func() bool {
+		return switchIsOn(state, "switch:0")
+	})
+	cancel()
+	<-done
+	os.Stdout = stdout
+	got := output()
+
+	if !loaded {
+		t.Fatalf("follows were not loaded:\n%s", got)
+	}
+	if !on {
+		t.Errorf("switch:0 was not turned on: a percentage bound must mean no bound\n%s", got)
+	}
+	want := "Ignoring non-numeric illuminance_max for follow/shelly-blu/" + mac + " : 10%"
+	if !strings.Contains(got, want) {
+		t.Errorf("output lacks %q:\n%s", want, got)
+	}
+	// The absent illuminance_min and the non-object entries report no bound.
+	if n := strings.Count(got, "Ignoring non-numeric"); n != 1 {
+		t.Errorf("got %d non-numeric reports, want 1:\n%s", n, got)
+	}
+	if strings.Contains(got, "JSON parse error") {
+		t.Errorf("an entry threw while being processed:\n%s", got)
 	}
 }

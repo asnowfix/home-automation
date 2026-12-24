@@ -1,6 +1,9 @@
 package follow
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestBuildBluFollowPayload(t *testing.T) {
 	tests := []struct {
@@ -10,15 +13,14 @@ func TestBuildBluFollowPayload(t *testing.T) {
 		wantErr bool
 	}{
 		{
-			name: "defaults: switch:0, auto_off=300, illuminance_max=10%",
+			name: "defaults: switch:0, auto_off=300, no illuminance bounds",
 			opts: bluFollowOptions{
 				switchID: "switch:0",
 				autoOff:  300,
 			},
 			want: map[string]any{
-				"switch_id":      "switch:0",
-				"auto_off":       300,
-				"illuminance_max": "10%",
+				"switch_id": "switch:0",
+				"auto_off":  300,
 			},
 		},
 		{
@@ -28,52 +30,53 @@ func TestBuildBluFollowPayload(t *testing.T) {
 				autoOff:  300,
 			},
 			want: map[string]any{
-				"switch_id":      "switch:1",
-				"auto_off":       300,
-				"illuminance_max": "10%",
+				"switch_id": "switch:1",
+				"auto_off":  300,
 			},
 		},
 		{
-			name: "numeric illuminance_max overrides default",
+			name: "numeric illuminance_max",
 			opts: bluFollowOptions{
-				switchID:    "switch:0",
-				autoOff:     300,
-				illumMax:    "50",
-				illumMaxSet: true,
+				switchID: "switch:0",
+				autoOff:  300,
+				illumMax: "50",
 			},
 			want: map[string]any{
-				"switch_id":      "switch:0",
-				"auto_off":       300,
+				"switch_id":       "switch:0",
+				"auto_off":        300,
 				"illuminance_max": 50,
 			},
 		},
 		{
-			name: "percentage illuminance_max",
-			opts: bluFollowOptions{
-				switchID:    "switch:0",
-				autoOff:     300,
-				illumMax:    "20%",
-				illumMaxSet: true,
-			},
+			name: "decimal illuminance_max",
+			opts: bluFollowOptions{switchID: "switch:0", autoOff: 300, illumMax: "50.5"},
 			want: map[string]any{
-				"switch_id":      "switch:0",
-				"auto_off":       300,
-				"illuminance_max": "20%",
+				"switch_id":       "switch:0",
+				"auto_off":        300,
+				"illuminance_max": 50.5,
 			},
+		},
+		{
+			name:    "percentage illuminance_max returns error",
+			opts:    bluFollowOptions{illumMax: "20%"},
+			wantErr: true,
+		},
+		{
+			name:    "percentage illuminance_min returns error",
+			opts:    bluFollowOptions{illumMin: "20%"},
+			wantErr: true,
 		},
 		{
 			name: "illuminance_min set",
 			opts: bluFollowOptions{
-				switchID:    "switch:0",
-				autoOff:     300,
-				illumMin:    "5",
-				illumMinSet: true,
+				switchID: "switch:0",
+				autoOff:  300,
+				illumMin: "5",
 			},
 			want: map[string]any{
-				"switch_id":      "switch:0",
-				"auto_off":       300,
+				"switch_id":       "switch:0",
+				"auto_off":        300,
 				"illuminance_min": 5,
-				"illuminance_max": "10%",
 			},
 		},
 		{
@@ -85,26 +88,26 @@ func TestBuildBluFollowPayload(t *testing.T) {
 				nextSwitchSet: true,
 			},
 			want: map[string]any{
-				"switch_id":      "switch:0",
-				"auto_off":       300,
-				"illuminance_max": "10%",
-				"next_switch":    "switch:1",
+				"switch_id":   "switch:0",
+				"auto_off":    300,
+				"next_switch": "switch:1",
 			},
 		},
 		{
 			name: "invalid illuminance_min returns error",
 			opts: bluFollowOptions{
-				illumMin:    "notanumber",
-				illumMinSet: true,
+				illumMin: "notanumber",
 			},
 			wantErr: true,
 		},
 		{
-			name: "percentage out of range returns error",
-			opts: bluFollowOptions{
-				illumMax:    "150%",
-				illumMaxSet: true,
-			},
+			name:    "NaN illuminance_min returns error",
+			opts:    bluFollowOptions{illumMin: "NaN"},
+			wantErr: true,
+		},
+		{
+			name:    "infinite illuminance_max returns error",
+			opts:    bluFollowOptions{illumMax: "Inf"},
 			wantErr: true,
 		},
 	}
@@ -137,30 +140,52 @@ func TestBuildBluFollowPayload(t *testing.T) {
 	}
 }
 
-func TestValidateIlluminanceValue(t *testing.T) {
+func TestParseIlluminanceValue(t *testing.T) {
 	tests := []struct {
 		value   string
+		want    any
 		wantErr bool
 	}{
-		{"", false},
-		{"0", false},
-		{"100", false},
-		{"50.5", false},
-		{"0%", false},
-		{"100%", false},
-		{"20%", false},
-		{"101%", true},
-		{"-1%", true},
-		{"abc", true},
-		{"20x", true},
+		{value: "", want: nil},
+		{value: "  ", want: nil},
+		{value: "0", want: 0},
+		{value: "100", want: 100},
+		{value: " 100 ", want: 100},
+		{value: "50.5", want: 50.5},
+		{value: "0%", wantErr: true},
+		{value: "20%", wantErr: true},
+		{value: "100%", wantErr: true},
+		{value: "20% ", wantErr: true},
+		{value: "NaN", wantErr: true},
+		{value: "Inf", wantErr: true},
+		{value: "-Inf", wantErr: true},
+		{value: "+Infinity", wantErr: true},
+		{value: "1e400", wantErr: true},
+		{value: "abc", wantErr: true},
+		{value: "20x", wantErr: true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.value, func(t *testing.T) {
-			err := validateIlluminanceValue(tt.value)
+			got, err := parseIlluminanceValue(tt.value)
 			if (err != nil) != tt.wantErr {
-				t.Errorf("validateIlluminanceValue(%q) error = %v, wantErr %v", tt.value, err, tt.wantErr)
+				t.Fatalf("parseIlluminanceValue(%q) error = %v, wantErr %v", tt.value, err, tt.wantErr)
+			}
+			if got != tt.want {
+				t.Errorf("parseIlluminanceValue(%q) = %v (%T), want %v (%T)", tt.value, got, got, tt.want, tt.want)
 			}
 		})
+	}
+}
+
+func TestNoUpperLimitNotice(t *testing.T) {
+	if got := noUpperLimitNotice(map[string]any{"illuminance_max": 50}); got != "" {
+		t.Errorf("notice with an upper limit = %q, want none", got)
+	}
+	if got := noUpperLimitNotice(map[string]any{}); !strings.Contains(got, "on at any brightness.") {
+		t.Errorf("notice without bounds = %q", got)
+	}
+	if got := noUpperLimitNotice(map[string]any{"illuminance_min": 5}); !strings.Contains(got, "above 5 lux") {
+		t.Errorf("notice with only a lower limit = %q", got)
 	}
 }

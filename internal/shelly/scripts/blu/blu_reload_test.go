@@ -213,7 +213,13 @@ func TestBluListener_PagedReload(t *testing.T) {
 	for _, m := range macs {
 		kvs["follow/shelly-blu/"+m] = followJSON(t, "switch:0", nil)
 	}
-	for i := 0; i < 20; i++ { // keys of other scripts: total counts them, matches do not
+	// Keys that sort before the follows and others after them. total counts all of
+	// them, matches do not, and "offset" indexes the whole store, so paging from
+	// offset+len(items) re-reads entries before it reaches the end.
+	for i := 0; i < 20; i++ {
+		kvs[fmt.Sprintf("a-other/%02d", i)] = "x"
+	}
+	for i := 0; i < 5; i++ {
 		kvs[fmt.Sprintf("script/other/%d", i)] = "x"
 	}
 	state := newBluListenerState(kvs)
@@ -238,10 +244,20 @@ type bluBroker struct {
 	*mqtt.MockClient
 	state    *script.DeviceState
 	retained [][]byte
+	// manualReplay: do not replay at subscribe, the test calls replay() itself
+	// (a replay at connect, or at a reconnect).
+	manualReplay bool
 
 	mu                 sync.Mutex
 	subscribed         bool
 	getManyAtSubscribe int
+}
+
+func (b *bluBroker) replay(ctx context.Context) {
+	for _, msg := range b.retained {
+		_ = b.MockClient.Publish(ctx, bluTopicFilter, msg, 0, true, "replay")
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 func (b *bluBroker) Subscribe(ctx context.Context, topic string, qlen uint, subscriber string) (<-chan []byte, error) {
@@ -253,12 +269,9 @@ func (b *bluBroker) Subscribe(ctx context.Context, topic string, qlen uint, subs
 	b.subscribed = true
 	b.getManyAtSubscribe = b.state.CallCount("kvs.getmany")
 	b.mu.Unlock()
-	go func() {
-		for _, msg := range b.retained {
-			_ = b.MockClient.Publish(ctx, bluTopicFilter, msg, 0, true, "replay")
-			time.Sleep(5 * time.Millisecond)
-		}
-	}()
+	if !b.manualReplay {
+		go b.replay(ctx)
+	}
 	return ch, nil
 }
 
@@ -327,7 +340,7 @@ func TestBluListener_StartupBacklogIsBounded(t *testing.T) {
 	defer func() { cancel(); <-done }()
 
 	maxQueue := 0
-	acted := false
+	var actedAt time.Duration
 	injected := false
 	for time.Since(start) < 1500*time.Millisecond {
 		var n int
@@ -338,17 +351,16 @@ func TestBluListener_StartupBacklogIsBounded(t *testing.T) {
 			injected = true // once: each one queues a Switch.Set task
 			injectBluEvent(t, state.EventInjector, mac, 50, 1)
 		}
-		if switchIsOn(state, "switch:0") {
-			acted = true
-			if time.Since(start) > time.Second {
-				t.Errorf("local motion acted on after %v, want within 1s", time.Since(start))
-			}
-			break
+		if actedAt == 0 && switchIsOn(state, "switch:0") {
+			actedAt = time.Since(start)
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	if !acted {
-		t.Error("local motion of the followed sensor was not acted on within 1s of start")
+	if actedAt == 0 || actedAt > time.Second {
+		t.Errorf("local motion of the followed sensor acted on after %v, want within 1s of start", actedAt)
+	}
+	if got := probeScript(t, state, "STATE.loaded && Object.keys(STATE.follows).length"); got != "1" {
+		t.Errorf("first load did not complete with the follow (loaded && follows = %s)", got)
 	}
 	time.Sleep(900 * time.Millisecond) // let the whole replay burst through
 	if maxQueue > 3 {
@@ -363,5 +375,81 @@ func TestBluListener_StartupBacklogIsBounded(t *testing.T) {
 	}
 	if got := probeScript(t, state, "STATE.replayDropped"); got == "0" {
 		t.Error("no replayed message was dropped: the burst never reached the script, the test proves nothing")
+	}
+}
+
+// TestBluListener_ConnectAndReconnectReplayDropped (#985, review round 1):
+// MQTT is down when the script subscribes. The replay arrives when the broker
+// connects, so the window must open from MQTT.setConnectHandler, not at the
+// subscribe. The same holds for every later reconnect.
+func TestBluListener_ConnectAndReconnectReplayDropped(t *testing.T) {
+	const mac = "aa:bb:cc:dd:ee:70"
+	const replayMs = 800
+	buf := withReplayMs(t, readBluListenerScript(t), replayMs)
+	state := newBluListenerState(bluFollowKVS(mac, "switch:0", 0))
+	state.ConnectInjector = make(chan []byte, 4)
+	state.SetMQTTConnected(false)
+	b := &bluBroker{MockClient: mqtt.NewMockClient(), state: state, retained: [][]byte{bluPayload(mac, 10, 1)}, manualReplay: true}
+	ctx, cancel := bluContext(t, b, 20*time.Second)
+	defer cancel()
+	done := runBluListener(ctx, t, buf, state)
+	defer func() { cancel(); <-done }()
+
+	if !waitFor(3*time.Second, 10*time.Millisecond, func() bool { ok, _ := b.subscribedAt(); return ok }) {
+		t.Fatal("the script never subscribed (it must not wait for the connection)")
+	}
+	// Longer than the window: a window opened at the subscribe would be over by now.
+	time.Sleep(replayMs*time.Millisecond + 200*time.Millisecond)
+
+	connectAndReplay := func(what string) {
+		before := probeScript(t, state, "STATE.replayUntil")
+		state.SetMQTTConnected(false)
+		state.SetMQTTConnected(true)
+		if !waitFor(3*time.Second, 10*time.Millisecond, func() bool {
+			return probeScript(t, state, "STATE.replayUntil") != before
+		}) {
+			t.Fatalf("%s: the connect handler did not open the replay window", what)
+		}
+		go b.replay(ctx)
+		if !switchStaysOff(state, 500*time.Millisecond) {
+			t.Fatalf("%s: a retained motion replayed after the connect switched the light on", what)
+		}
+	}
+	connectAndReplay("connect")
+	if got := probeScript(t, state, "STATE.replayDropped"); got != "1" {
+		t.Fatalf("replayDropped = %s, want 1", got)
+	}
+	time.Sleep(replayMs * time.Millisecond)
+	connectAndReplay("reconnect")
+
+	time.Sleep(replayMs*time.Millisecond + 200*time.Millisecond)
+	_ = b.MockClient.Publish(ctx, bluTopicFilter, bluPayload(mac, 10, 1), 0, false, "live")
+	if !waitFor(3*time.Second, 20*time.Millisecond, func() bool { return switchIsOn(state, "switch:0") }) {
+		t.Fatal("a live motion after the window did not switch the light on")
+	}
+}
+
+// TestBluListener_FirstLoadFailureIsRetried (review round 1): a failed first
+// load leaves the map empty and the listener inert. It must retry on its own,
+// not wait for an unrelated KVS write.
+func TestBluListener_FirstLoadFailureIsRetried(t *testing.T) {
+	const mac = "aa:bb:cc:dd:ee:80"
+	buf := []byte(strings.Replace(string(readBluListenerScript(t)), "retryMs: 5000,", "retryMs: 500,", 1))
+	state := newBluListenerState(bluFollowKVS(mac, "switch:0", 0))
+	state.FailNextCalls("kvs.getmany", 1, -103)
+	ctx, cancel := bluContext(t, mqtt.NewMockClient(), 15*time.Second)
+	defer cancel()
+	done := runBluListener(ctx, t, buf, state)
+	defer func() { cancel(); <-done }()
+
+	injectBluEvent(t, state.EventInjector, mac, 50, 1)
+	if !switchStaysOff(state, 200*time.Millisecond) {
+		t.Fatal("test setup: the follow was active although the first load failed")
+	}
+	if !waitFor(5*time.Second, 50*time.Millisecond, func() bool {
+		injectBluEvent(t, state.EventInjector, mac, 50, 1)
+		return switchIsOn(state, "switch:0")
+	}) {
+		t.Fatal("the failed first load was never retried: the follow stayed inactive")
 	}
 }

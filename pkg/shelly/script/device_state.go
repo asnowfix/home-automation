@@ -61,6 +61,18 @@ type DeviceState struct {
 	// WriteKVSExternal and DeleteKVSExternal send it for you.
 	StatusInjector chan []byte `json:"-"`
 
+	// ConnectInjector, when non-nil, delivers an MQTT "connected" notification to
+	// the callback registered with MQTT.setConnectHandler. SetMQTTConnected(true)
+	// sends it; tests normally use that instead of writing here.
+	ConnectInjector chan []byte `json:"-"`
+
+	// mqttDisconnected is the state MQTT.isConnected() reports (inverted so the
+	// zero value means connected, as before). See SetMQTTConnected.
+	mqttDisconnected bool
+
+	// callFailures makes the next N calls of a method fail, see FailNextCalls.
+	callFailures map[string]*callFailure
+
 	// KVSPageSize is the largest number of items one KVS.GetMany call returns;
 	// the device pages its results (23 items returned for 26 matches, 1.7.5).
 	// Zero means defaultKVSPageSize.
@@ -669,4 +681,51 @@ func matchKVS(pattern, key string) bool {
 		key = key[i+len(mid):]
 	}
 	return strings.HasSuffix(key, last)
+}
+
+type callFailure struct {
+	n    int
+	code int
+}
+
+// FailNextCalls makes the next n Shelly.call(method, ...) calls fail with
+// error code `code` instead of running, to reproduce a transient RPC error.
+func (d *DeviceState) FailNextCalls(method string, n, code int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.callFailures == nil {
+		d.callFailures = make(map[string]*callFailure)
+	}
+	d.callFailures[strings.ToLower(method)] = &callFailure{n: n, code: code}
+}
+
+func (d *DeviceState) takeCallFailure(method string) (int, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	f := d.callFailures[strings.ToLower(method)]
+	if f == nil || f.n <= 0 {
+		return 0, false
+	}
+	f.n--
+	return f.code, true
+}
+
+// SetMQTTConnected changes what MQTT.isConnected() reports. Going to connected
+// also notifies the script's MQTT.setConnectHandler callback, through
+// ConnectInjector when set.
+func (d *DeviceState) SetMQTTConnected(connected bool) {
+	d.mu.Lock()
+	d.mqttDisconnected = !connected
+	ch := d.ConnectInjector
+	d.mu.Unlock()
+	if connected && ch != nil {
+		ch <- []byte(`{"connected":true}`)
+	}
+}
+
+// MQTTConnected is what MQTT.isConnected() reports.
+func (d *DeviceState) MQTTConnected() bool {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return !d.mqttDisconnected
 }

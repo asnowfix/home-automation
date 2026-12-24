@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io/fs"
+	"strings"
 	"testing"
 	"time"
 
@@ -202,7 +203,7 @@ func TestBluPublisher_DoesNotStartScannerWhenBLEExplicitlyDisabled(t *testing.T)
 // startReloadPublisher runs blu-publisher.js with a status injector (the way a
 // device announces a KVS write, #984) and returns what is needed to feed it
 // advertisements and watch what it publishes.
-func startReloadPublisher(t *testing.T, kvs map[string]interface{}, macs ...string) (state *script.DeviceState, published map[string]<-chan []byte, stop func()) {
+func startReloadPublisher(t *testing.T, kvs map[string]interface{}, before func(*script.DeviceState), macs ...string) (state *script.DeviceState, published map[string]<-chan []byte, stop func()) {
 	t.Helper()
 	buf, err := fs.ReadFile(scripts.GetFS(), bluPublisherScriptPath)
 	if err != nil {
@@ -215,6 +216,10 @@ func startReloadPublisher(t *testing.T, kvs map[string]interface{}, macs ...stri
 		ScheduleEvalInjector: make(chan []byte, 16),
 		StatusInjector:       make(chan []byte, 16),
 	}
+	if before != nil {
+		before(state)
+	}
+	buf = []byte(strings.Replace(string(buf), "retryMs: 5000,", "retryMs: 300,", 1))
 	mc := mqtt.NewMockClient()
 	ctx, cancel := bluContext(t, mc, 15*time.Second)
 	published = map[string]<-chan []byte{}
@@ -252,7 +257,7 @@ const bluPubFollowValue = `{"switch_id":"switch:0"}`
 // kvs_rev status notification, no "kvs" event), only A is published.
 func TestBluPublisher_KVSReloadAddsPublishEntry(t *testing.T) {
 	const a, b = "aa:bb:cc:00:00:0a", "aa:bb:cc:00:00:0b"
-	state, pub, stop := startReloadPublisher(t, map[string]interface{}{}, a, b)
+	state, pub, stop := startReloadPublisher(t, map[string]interface{}{}, nil, a, b)
 	defer stop()
 
 	emitAdvert(state, b)
@@ -281,7 +286,7 @@ func TestBluPublisher_KVSReloadAddsPublishEntry(t *testing.T) {
 // publish entry puts the publisher back in publish-all mode.
 func TestBluPublisher_KVSReloadRemovesPublishEntry(t *testing.T) {
 	const a, b = "aa:bb:cc:00:00:1a", "aa:bb:cc:00:00:1b"
-	state, pub, stop := startReloadPublisher(t, map[string]interface{}{"publish/shelly-blu/" + a: bluPubFollowValue}, a, b)
+	state, pub, stop := startReloadPublisher(t, map[string]interface{}{"publish/shelly-blu/" + a: bluPubFollowValue}, nil, a, b)
 	defer stop()
 
 	emitAdvert(state, b)
@@ -304,7 +309,7 @@ func TestBluPublisher_KVSReloadRemovesPublishEntry(t *testing.T) {
 // transient error would flood the broker with every sensor in range.
 func TestBluPublisher_FailedReloadKeepsMap(t *testing.T) {
 	const a, b = "aa:bb:cc:00:00:2a", "aa:bb:cc:00:00:2b"
-	state, pub, stop := startReloadPublisher(t, map[string]interface{}{"publish/shelly-blu/" + a: bluPubFollowValue}, a, b)
+	state, pub, stop := startReloadPublisher(t, map[string]interface{}{"publish/shelly-blu/" + a: bluPubFollowValue}, nil, a, b)
 	defer stop()
 
 	// Make the next reload see an unusable response by breaking Shelly.call.
@@ -322,5 +327,30 @@ func TestBluPublisher_FailedReloadKeepsMap(t *testing.T) {
 	emitAdvert(state, b)
 	if wasPublished(pub[b], 500*time.Millisecond) {
 		t.Error("B was published after a failed reload: the old map must be kept")
+	}
+}
+
+// TestBluPublisher_FirstLoadFailureIsRetried (review round 1): if the first
+// load fails the publisher publishes everything, which must not last until an
+// unrelated KVS write. It retries on its own and then filters.
+func TestBluPublisher_FirstLoadFailureIsRetried(t *testing.T) {
+	const a, b = "aa:bb:cc:00:00:3a", "aa:bb:cc:00:00:3b"
+	state, pub, stop := startReloadPublisher(t, map[string]interface{}{"publish/shelly-blu/" + a: bluPubFollowValue},
+		func(d *script.DeviceState) { d.FailNextCalls("kvs.getmany", 1, -103) }, a, b)
+	defer stop()
+
+	emitAdvert(state, b)
+	if !wasPublished(pub[b], 2*time.Second) {
+		t.Fatal("test setup: with the first load failed the publisher should publish everything")
+	}
+	waitCalls(t, state, "kvs.getmany", 1+reloadGetManyCalls) // failed call, then the retry
+	time.Sleep(100 * time.Millisecond)
+	emitAdvert(state, b)
+	if wasPublished(pub[b], 500*time.Millisecond) {
+		t.Error("B still published after the retry: only A is followed")
+	}
+	emitAdvert(state, a)
+	if !wasPublished(pub[a], 2*time.Second) {
+		t.Error("A (followed) was not published")
 	}
 }

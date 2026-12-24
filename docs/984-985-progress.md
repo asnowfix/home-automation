@@ -11,3 +11,4 @@
 - Design doc section 17 records the deviations and resource counts. Convention edits of section 12 not done (CLAUDE.md is the owner's).
 - Next: full make test.
 - Full run: `make test` (default TESTFLAGS=-race) cannot run on this machine: ThreadSanitizer "unsupported VMA range" fails ~20 packages in 0.01s each, unrelated to this change. `make test TESTFLAGS=` passed (exit 0, 77 packages ok, 71 s wall clock).
+- Review round 1: emulator gained MQTT.setConnectHandler + SetMQTTConnected/ConnectInjector, Shelly.getUptimeMs, FailNextCalls, and GetMany offset over the whole store. Scripts: connect-handler replay window (no polling), first-load retry timer (5 x 5 s), nowMs() (uptime), maxPages 40 with warning, subscribeKvsEvents renamed subscribeEvent. New tests (connect/reconnect replay, first-load retry for listener and publisher) and the paged test fail on 93625632's scripts; startup-backlog test now samples through the burst and asserts the first load completed.

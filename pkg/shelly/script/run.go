@@ -194,6 +194,12 @@ func createShellyRuntime(ctx context.Context, mc mqtt.Client, handlers *[]handle
 
 		log.Info("Shelly.call()", "method", method, "params", params.Export())
 		deviceState.recordCall(method)
+		if code, failed := deviceState.takeCallFailure(method); failed {
+			if callable, ok := goja.AssertFunction(callback); ok {
+				callable(goja.Undefined(), goja.Null(), vm.ToValue(code), vm.ToValue("injected failure"), userdata)
+			}
+			return goja.Undefined()
+		}
 
 		if fn, ok := methods[method]; ok {
 			result, err := fn(vm, method, params, callback, userdata)
@@ -219,6 +225,12 @@ func createShellyRuntime(ctx context.Context, mc mqtt.Client, handlers *[]handle
 	// called with each notification a test sends on DeviceState.StatusInjector.
 	// Nothing else produces one: the emulator does not synthesise status changes.
 	sh := &statusHandlers{}
+	connectHandlers := &statusHandlers{}
+	startedAt := time.Now()
+	// Shelly.getUptimeMs(): milliseconds since the script runtime started.
+	shellyObj.Set("getUptimeMs", func(call goja.FunctionCall) goja.Value {
+		return vm.ToValue(time.Since(startedAt).Milliseconds())
+	})
 	shellyObj.Set("addStatusHandler", func(call goja.FunctionCall) goja.Value {
 		callback := call.Argument(0)
 		userdata := goja.Undefined()
@@ -653,7 +665,15 @@ func createShellyRuntime(ctx context.Context, mc mqtt.Client, handlers *[]handle
 	// MQTT.isConnected() — https://shelly-api-docs.shelly.cloud/gen2/Scripts/ShellyScriptLanguageFeatures#mqttisconnected
 	// The mock client is always treated as connected.
 	mqttObj.Set("isConnected", func(call goja.FunctionCall) goja.Value {
-		return vm.ToValue(true)
+		return vm.ToValue(deviceState.MQTTConnected())
+	})
+	// MQTT.setConnectHandler(cb): one callback, replaced by a later call (assumed
+	// per script). Called on DeviceState.SetMQTTConnected(true).
+	mqttObj.Set("setConnectHandler", func(call goja.FunctionCall) goja.Value {
+		if callable, ok := goja.AssertFunction(call.Argument(0)); ok {
+			connectHandlers.handlers = []eventHandler{{callback: callable, userdata: goja.Undefined()}}
+		}
+		return goja.Undefined()
 	})
 	vm.Set("MQTT", mqttObj)
 
@@ -805,6 +825,10 @@ func createShellyRuntime(ctx context.Context, mc mqtt.Client, handlers *[]handle
 		*handlers = append(*handlers, &statusForwarder{ch: deviceState.StatusInjector, sh: sh})
 	}
 
+	if deviceState.ConnectInjector != nil {
+		*handlers = append(*handlers, &connectForwarder{ch: deviceState.ConnectInjector, sh: connectHandlers})
+	}
+
 	// If the caller provided a schedule-eval-injection channel (for tests),
 	// wire it up so a JSON {"code": "..."} sent to it is run against the
 	// script's global scope, exactly as a real device's Schedule.eval ->
@@ -854,6 +878,22 @@ func (f *statusForwarder) Handle(ctx context.Context, vm *goja.Runtime, msg []by
 	for _, h := range f.sh.handlers {
 		if _, err := h.callback(goja.Undefined(), obj, h.userdata); err != nil {
 			logr.FromContextOrDiscard(ctx).Error(err, "Status handler failed", "status", status)
+		}
+	}
+	return nil
+}
+
+// connectForwarder calls the MQTT.setConnectHandler callback for each message.
+type connectForwarder struct {
+	ch <-chan []byte
+	sh *statusHandlers
+}
+
+func (f *connectForwarder) Wait() <-chan []byte { return f.ch }
+func (f *connectForwarder) Handle(ctx context.Context, vm *goja.Runtime, msg []byte) error {
+	for _, h := range f.sh.handlers {
+		if _, err := h.callback(goja.Undefined(), goja.Undefined(), h.userdata); err != nil {
+			logr.FromContextOrDiscard(ctx).Error(err, "MQTT connect handler failed")
 		}
 	}
 	return nil
@@ -1022,19 +1062,27 @@ func createMethodsMap(ctx context.Context, eh *eventsHandler, deviceState *Devic
 						pageSize = defaultKVSPageSize
 					}
 					kvs := deviceState.GetKVS()
-					keys := make([]string, 0, len(kvs))
+					// offset indexes the WHOLE store (sorted), then match filters and the
+					// page holds up to pageSize matches: measured on 1.7.5 with 26 matching
+					// keys, offset 0 and 1 gave 23 items, offset 23 gave 4 (it would be 3 if
+					// offset counted matches). So offset+len(items) may re-read entries but
+					// never skips one.
+					all := make([]string, 0, len(kvs))
 					for key := range kvs {
+						all = append(all, key)
+					}
+					sort.Strings(all)
+					if offset > len(all) {
+						offset = len(all)
+					}
+					keys := make([]string, 0, pageSize)
+					for _, key := range all[offset:] {
+						if len(keys) >= pageSize {
+							break
+						}
 						if matchKVS(match, key) {
 							keys = append(keys, key)
 						}
-					}
-					sort.Strings(keys)
-					if offset > len(keys) {
-						offset = len(keys)
-					}
-					keys = keys[offset:]
-					if len(keys) > pageSize {
-						keys = keys[:pageSize]
 					}
 					items := make([]interface{}, 0, len(keys))
 					for _, key := range keys {

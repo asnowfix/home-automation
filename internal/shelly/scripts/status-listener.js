@@ -33,8 +33,18 @@ var CONFIG = {
   // A reload whose RPC callback never came back is abandoned after this long.
   loadStaleMs: 30000,
 
-  // Stop paging KVS.GetMany after this many pages (guard against a device that never returns an empty page).
-  maxPages: 10
+  // Stop paging KVS.GetMany after this many pages. KVS.GetMany's "offset" indexes the
+  // whole store (measured on 1.7.5: 26 matching keys, offset 0 and 1 gave 23 items,
+  // offset 23 gave 4), so offset + items.length can re-read an entry (the map
+  // dedupes by key) but never skips one, and the empty page ends the loop. The cap
+  // is the order of the store size: it only guards a device that never returns an
+  // empty page.
+  maxPages: 40,
+
+  // First load failed (RPC error or bad response) and there is no good map yet:
+  // retry up to `retries` times, `retryMs` apart (one one-shot timer).
+  retryMs: 5000,
+  retries: 5
 };
 
 var STATE = {
@@ -50,7 +60,10 @@ var STATE = {
   loading: false,
   loadAgain: false,
   loadStartedAt: 0,
-  loadGen: 0
+  loadGen: 0,
+  haveMap: false, // a reload has succeeded at least once
+  retries: 0,
+  retryTimer: 0
 };
 
 function getFollows() {
@@ -166,10 +179,43 @@ function parseFollowEntry(newMap, k, raw) {
   }
 }
 
+// Monotonic milliseconds. Date.now() can jump when SNTP syncs right after boot;
+// Shelly.getUptimeMs() does not. Whether firmware 1.7.5 / 2.2.2 have it is not
+// measured, hence the typeof check and the Date.now() fallback.
+function nowMs() {
+  if (typeof Shelly.getUptimeMs === "function") return Shelly.getUptimeMs();
+  return Date.now();
+}
+
+function onRetryTimer() {
+  STATE.retryTimer = 0;
+  try {
+    requestReload();
+  } catch (e) {
+    log("reload retry error:", e);
+  }
+}
+
+// No good map yet and the load failed: try again a few times rather than wait
+// for an unrelated KVS write. An unrelated reload meanwhile also counts.
+function scheduleRetry() {
+  if (STATE.retryTimer) return;
+  if (STATE.retries >= CONFIG.retries) {
+    log("reload: giving up after", STATE.retries, "retries, no follow list loaded");
+    return;
+  }
+  STATE.retries++;
+  log("reload: retry", STATE.retries, "of", CONFIG.retries, "in", CONFIG.retryMs, "ms");
+  STATE.retryTimer = Timer.set(CONFIG.retryMs, false, onRetryTimer);
+}
+
 // Ends a reload. newMap is null when it failed: the old map is kept.
 function finishLoad(newMap) {
   STATE.loading = false;
+  if (!newMap && !STATE.haveMap) scheduleRetry();
   if (newMap) {
+    STATE.haveMap = true;
+    STATE.retries = 0;
     setFollows(newMap);
     log("reload:", Object.keys(newMap).length, "follows");
   }
@@ -204,6 +250,7 @@ function onGetMany(newMap, offset, pages, gen, resp, errCode, errMsg) {
       parseFollowEntry(newMap, String(items[i].key), items[i].value);
     }
     if (pages + 1 >= CONFIG.maxPages) {
+      log("WARNING: reload stopped at", CONFIG.maxPages, "pages, list may be incomplete");
       finishLoad(newMap);
       return;
     }
@@ -221,7 +268,7 @@ function loadPage(newMap, offset, pages, gen) {
 // Reload every follow from KVS: one request (plus the empty last page), at most
 // one in flight and one more pending, whatever the number of KVS writes.
 function requestReload() {
-  var now = Date.now();
+  var now = nowMs();
   if (STATE.loading && now - STATE.loadStartedAt < CONFIG.loadStaleMs) {
     STATE.loadAgain = true;
     return;
@@ -471,7 +518,7 @@ function subscribeMqtt() {
   log("Subscribed to", topic);
 }
 
-function subscribeKvsEvents() {
+function subscribeEvent() {
   Shelly.addEventHandler(function (eventData) {
     try {
       if (eventData && eventData.info && eventData.info.event === "remote-input-event") {
@@ -495,4 +542,4 @@ log("Script starting...");
 Shelly.addStatusHandler(onStatus);
 requestReload();
 subscribeMqtt();
-subscribeKvsEvents();
+subscribeEvent();

@@ -44,18 +44,28 @@ var CONFIG = {
   // Measured once (Plus1, firmware 1.7.5, #984): 14 retained messages, the first
   // 236 ms and the last 2527 ms after the subscribe call. replayMs is about 3x
   // that burst, so a bigger house or a slower broker still fits. Cost: a live
-  // MQTT motion inside the window is ignored (once per script start).
+  // MQTT motion inside the window is ignored (once per subscribe or connect).
+  // The window opens when the broker starts replaying: at the subscribe if MQTT
+  // is connected, and from MQTT.setConnectHandler at each (re)connect. The
+  // handler is assumed to be per script (one callback, nothing else on the
+  // device shares it) and to fire before the retained messages arrive.
   replayMs: 7500,
-
-  // Wait for MQTT to connect before subscribing (the replay only starts then):
-  // at most this many task-queue ticks (200 ms each, about 30 s), then subscribe anyway.
-  mqttWaitTasks: 150,
 
   // A reload whose RPC callback never came back is abandoned after this long.
   loadStaleMs: 30000,
 
-  // Stop paging KVS.GetMany after this many pages (guard against a device that never returns an empty page).
-  maxPages: 10
+  // Stop paging KVS.GetMany after this many pages. KVS.GetMany's "offset" indexes the
+  // whole store (measured on 1.7.5: 26 matching keys, offset 0 and 1 gave 23 items,
+  // offset 23 gave 4), so offset + items.length can re-read an entry (the map
+  // dedupes by key) but never skips one, and the empty page ends the loop. The cap
+  // is the order of the store size: it only guards a device that never returns an
+  // empty page.
+  maxPages: 40,
+
+  // First load failed (RPC error or bad response) and there is no good map yet:
+  // retry up to `retries` times, `retryMs` apart (one one-shot timer).
+  retryMs: 5000,
+  retries: 5
 };
 
 var STATE = {
@@ -74,12 +84,14 @@ var STATE = {
   loadAgain: false,
   loadStartedAt: 0,
   loadGen: 0,
+  haveMap: false, // a reload has succeeded at least once
+  retries: 0,
+  retryTimer: 0,
   loaded: false,
 
-  // MQTT subscribe state: replay window end (ms), messages dropped in it, wait ticks used
+  // MQTT replay window: end (nowMs), messages dropped in it
   replayUntil: 0,
-  replayDropped: 0,
-  mqttTries: 0
+  replayDropped: 0
 };
 
 // === TASK QUEUE (SINGLE TIMER FOR ALL SEQUENTIAL OPERATIONS) ===
@@ -214,11 +226,44 @@ function parseFollowEntry(newMap, k, raw) {
   }
 }
 
+// Monotonic milliseconds. Date.now() can jump when SNTP syncs right after boot;
+// Shelly.getUptimeMs() does not. Whether firmware 1.7.5 / 2.2.2 have it is not
+// measured, hence the typeof check and the Date.now() fallback.
+function nowMs() {
+  if (typeof Shelly.getUptimeMs === "function") return Shelly.getUptimeMs();
+  return Date.now();
+}
+
+function onRetryTimer() {
+  STATE.retryTimer = 0;
+  try {
+    requestReload();
+  } catch (e) {
+    log("reload retry error:", e);
+  }
+}
+
+// No good map yet and the load failed: try again a few times rather than wait
+// for an unrelated KVS write. An unrelated reload meanwhile also counts.
+function scheduleRetry() {
+  if (STATE.retryTimer) return;
+  if (STATE.retries >= CONFIG.retries) {
+    log("reload: giving up after", STATE.retries, "retries, no follow list loaded");
+    return;
+  }
+  STATE.retries++;
+  log("reload: retry", STATE.retries, "of", CONFIG.retries, "in", CONFIG.retryMs, "ms");
+  STATE.retryTimer = Timer.set(CONFIG.retryMs, false, onRetryTimer);
+}
+
 // Ends a reload. newMap is null when it failed: the old map is kept (never
 // replaced by an empty one because of a transient error).
 function finishLoad(newMap) {
   STATE.loading = false;
+  if (!newMap && !STATE.haveMap) scheduleRetry();
   if (newMap) {
+    STATE.haveMap = true;
+    STATE.retries = 0;
     setFollows(newMap);
     log("reload:", Object.keys(newMap).length, "follows");
   }
@@ -257,6 +302,7 @@ function onGetMany(newMap, offset, pages, gen, resp, errCode, errMsg) {
       parseFollowEntry(newMap, String(items[i].key), items[i].value);
     }
     if (pages + 1 >= CONFIG.maxPages) {
+      log("WARNING: reload stopped at", CONFIG.maxPages, "pages, list may be incomplete");
       finishLoad(newMap);
       return;
     }
@@ -274,7 +320,7 @@ function loadPage(newMap, offset, pages, gen) {
 // Reload every follow from KVS: one request (plus the empty last page), at most
 // one in flight and one more pending, whatever the number of KVS writes.
 function requestReload() {
-  var now = Date.now();
+  var now = nowMs();
   if (STATE.loading && now - STATE.loadStartedAt < CONFIG.loadStaleMs) {
     STATE.loadAgain = true;
     return;
@@ -393,7 +439,7 @@ function onSwitchSetOnResponse(idx, follow, mac, resp, err) {
 // function, no new call frame.
 function onMqttMessage(t, m, r) {
   try {
-    if (Date.now() < STATE.replayUntil) {
+    if (nowMs() < STATE.replayUntil) {
       // before JSON.parse: a replayed message costs nothing, followed or not
       STATE.replayDropped++;
       return;
@@ -408,18 +454,31 @@ function onMqttMessage(t, m, r) {
   }
 }
 
-// Queued (not called from the RPC callback) to keep the stack shallow. Runs
-// after the first load, so the follow map is complete when messages arrive
-// and nothing has to be deferred. MQTT.subscribe must stay the last statement.
-function subscribeTask() {
-  if (!MQTT.isConnected() && STATE.mqttTries < CONFIG.mqttWaitTasks) {
-    STATE.mqttTries++;
-    queueTask(subscribeTask);
-    return;
+function openReplayWindow() {
+  STATE.replayUntil = nowMs() + CONFIG.replayMs;
+}
+
+// Runs at every MQTT (re)connect: the broker replays the retained messages again
+// (inferred, design Q6, not measured).
+function onMqttConnect() {
+  try {
+    openReplayWindow();
+    log("MQTT connected: ignoring replay for", CONFIG.replayMs, "ms");
+  } catch (e) {
+    log("mqtt connect handler error:", e);
   }
+}
+
+// Queued (not called from the RPC callback) to keep the stack shallow. Runs
+// once, after the first load, so the follow map is complete when messages
+// arrive and nothing has to be deferred. If MQTT is not connected yet the
+// connect handler opens the window; without setConnectHandler (not measured on
+// every firmware) the window opens at the subscribe whatever the state, which
+// is the best that can be done without polling. MQTT.subscribe stays the last statement.
+function subscribeTask() {
   var topic = CONFIG.topicPrefix + "/#";
   log("Subscribing to", topic);
-  STATE.replayUntil = Date.now() + CONFIG.replayMs;
+  if (MQTT.isConnected() || typeof MQTT.setConnectHandler !== "function") openReplayWindow();
   MQTT.subscribe(topic, onMqttMessage);
 }
 
@@ -466,4 +525,5 @@ function subscribeEvent() {
 log("Script starting...");
 Shelly.addStatusHandler(onStatus);
 subscribeEvent();
+if (typeof MQTT.setConnectHandler === "function") MQTT.setConnectHandler(onMqttConnect);
 requestReload();

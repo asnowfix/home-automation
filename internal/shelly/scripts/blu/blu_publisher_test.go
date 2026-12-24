@@ -198,3 +198,131 @@ func TestBluPublisher_DoesNotStartScannerWhenBLEExplicitlyDisabled(t *testing.T)
 		t.Fatalf("BLE.Scanner.Start called %d times, want 0 (explicit enable:false must disable)", got)
 	}
 }
+
+// startReloadPublisher runs blu-publisher.js with a status injector (the way a
+// device announces a KVS write, #984) and returns what is needed to feed it
+// advertisements and watch what it publishes.
+func startReloadPublisher(t *testing.T, kvs map[string]interface{}, macs ...string) (state *script.DeviceState, published map[string]<-chan []byte, stop func()) {
+	t.Helper()
+	buf, err := fs.ReadFile(scripts.GetFS(), bluPublisherScriptPath)
+	if err != nil {
+		t.Fatalf("failed to read %s: %v", bluPublisherScriptPath, err)
+	}
+	state = &script.DeviceState{
+		KVS:                  kvs,
+		Storage:              make(map[string]interface{}),
+		ComponentConfig:      map[string]interface{}{"ble": map[string]interface{}{"enable": true}},
+		ScheduleEvalInjector: make(chan []byte, 16),
+		StatusInjector:       make(chan []byte, 16),
+	}
+	mc := mqtt.NewMockClient()
+	ctx, cancel := bluContext(t, mc, 15*time.Second)
+	published = map[string]<-chan []byte{}
+	for _, mac := range macs {
+		ch, err := mc.Subscribe(ctx, "shelly-blu/events/"+mac, 8, "test")
+		if err != nil {
+			t.Fatalf("Subscribe: %v", err)
+		}
+		published[mac] = ch
+	}
+	done := make(chan error, 1)
+	go func() { done <- script.RunWithDeviceState(ctx, bluPublisherScriptPath, buf, false, state) }()
+	waitFor(2*time.Second, 20*time.Millisecond, func() bool { return state.BLEScannerStarts() > 0 })
+	return state, published, func() { cancel(); <-done }
+}
+
+func emitAdvert(state *script.DeviceState, mac string) {
+	req, _ := json.Marshal(map[string]string{"code": `emitData({address:"` + mac + `",rssi:-70,pid:3,motion:1})`})
+	state.ScheduleEvalInjector <- req
+}
+
+func wasPublished(ch <-chan []byte, within time.Duration) bool {
+	select {
+	case <-ch:
+		return true
+	case <-time.After(within):
+		return false
+	}
+}
+
+const bluPubFollowValue = `{"switch_id":"switch:0"}`
+
+// TestBluPublisher_KVSReloadAddsPublishEntry (#984): with no publish entry the
+// publisher publishes everything; once publish/shelly-blu/<A> is written (a
+// kvs_rev status notification, no "kvs" event), only A is published.
+func TestBluPublisher_KVSReloadAddsPublishEntry(t *testing.T) {
+	const a, b = "aa:bb:cc:00:00:0a", "aa:bb:cc:00:00:0b"
+	state, pub, stop := startReloadPublisher(t, map[string]interface{}{}, a, b)
+	defer stop()
+
+	emitAdvert(state, b)
+	if !wasPublished(pub[b], 2*time.Second) {
+		t.Fatal("publish-all mode: B must be published while no publish entry exists")
+	}
+
+	before := state.CallCount("kvs.getmany")
+	state.WriteKVSExternal("publish/shelly-blu/"+a, bluPubFollowValue)
+	waitCalls(t, state, "kvs.getmany", before+reloadGetManyCalls)
+
+	emitAdvert(state, b)
+	if wasPublished(pub[b], 500*time.Millisecond) {
+		t.Error("B was published after the reload: only A is followed now")
+	}
+	emitAdvert(state, a)
+	if !wasPublished(pub[a], 2*time.Second) {
+		t.Error("A (followed) was not published")
+	}
+	if n := state.BLEScannerStarts(); n != 1 {
+		t.Errorf("BLE.Scanner.Start called %d times, a reload must not restart the scanner", n)
+	}
+}
+
+// TestBluPublisher_KVSReloadRemovesPublishEntry (#984): deleting the last
+// publish entry puts the publisher back in publish-all mode.
+func TestBluPublisher_KVSReloadRemovesPublishEntry(t *testing.T) {
+	const a, b = "aa:bb:cc:00:00:1a", "aa:bb:cc:00:00:1b"
+	state, pub, stop := startReloadPublisher(t, map[string]interface{}{"publish/shelly-blu/" + a: bluPubFollowValue}, a, b)
+	defer stop()
+
+	emitAdvert(state, b)
+	if wasPublished(pub[b], 500*time.Millisecond) {
+		t.Fatal("B was published while only A is followed")
+	}
+
+	before := state.CallCount("kvs.getmany")
+	state.DeleteKVSExternal("publish/shelly-blu/" + a)
+	waitCalls(t, state, "kvs.getmany", before+1)
+
+	emitAdvert(state, b)
+	if !wasPublished(pub[b], 2*time.Second) {
+		t.Fatal("B was not published after the last publish entry was deleted (publish-all expected)")
+	}
+}
+
+// TestBluPublisher_FailedReloadKeepsMap (#984): a reload that fails must keep
+// the previous map. An empty map means publish-all, so installing one on a
+// transient error would flood the broker with every sensor in range.
+func TestBluPublisher_FailedReloadKeepsMap(t *testing.T) {
+	const a, b = "aa:bb:cc:00:00:2a", "aa:bb:cc:00:00:2b"
+	state, pub, stop := startReloadPublisher(t, map[string]interface{}{"publish/shelly-blu/" + a: bluPubFollowValue}, a, b)
+	defer stop()
+
+	// Make the next reload see an unusable response by breaking Shelly.call.
+	req, _ := json.Marshal(map[string]string{"code": `(function(){var c=Shelly.call;Shelly.call=function(m,p,cb,u){ if(m==="KVS.GetMany"){cb(null,-103,"boom");return;} return c(m,p,cb,u);}})()`})
+	state.ScheduleEvalInjector <- req
+	time.Sleep(100 * time.Millisecond)
+
+	before := state.CallCount("kvs.getmany")
+	state.WriteKVSExternal("script/other", "x")
+	time.Sleep(300 * time.Millisecond)
+	if state.CallCount("kvs.getmany") != before {
+		t.Fatal("test setup: the failing stub was not used")
+	}
+	if got := probeScript(t, state, "Object.keys(STATE.follows).length"); got != "1" {
+		t.Fatalf("follows after a failed reload: %s entries, want the previous 1", got)
+	}
+	emitAdvert(state, b)
+	if wasPublished(pub[b], 500*time.Millisecond) {
+		t.Error("B was published after a failed reload: the old map must be kept")
+	}
+}

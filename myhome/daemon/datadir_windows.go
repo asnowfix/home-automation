@@ -14,7 +14,12 @@ import (
 func serviceDataDir() string {
 	programData := os.Getenv("ProgramData")
 	if programData == "" {
-		programData = filepath.Join(filepath.VolumeName(os.Getenv("SystemDrive")), "ProgramData")
+		drive := os.Getenv("SystemDrive")
+		if drive == "" {
+			drive = "C:"
+		}
+		// Not filepath.Join: "C:" + "ProgramData" would be drive-relative.
+		programData = drive + `\ProgramData`
 	}
 	return filepath.Join(programData, "MyHome")
 }

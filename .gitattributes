@@ -1,1 +1,10 @@
+# Check out every text file with LF, even where core.autocrlf=true (the Git
+# for Windows default). Tests compare file content byte for byte (golden
+# files, the jstarget filter output, regexps over pool-pump.js) and fail on
+# CRLF; `go generate` also leaves mixed line endings in CRLF .js files (#975).
+* text=auto eol=lf
 *.py text eol=lf
+
+# cmd.exe parses batch files reliably only with CRLF.
+*.cmd text eol=crlf
+*.bat text eol=crlf

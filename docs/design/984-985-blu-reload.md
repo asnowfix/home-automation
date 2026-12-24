@@ -776,3 +776,31 @@ results; none of them has been checked on the Gen3 2.2.2.
   `mem_free` 20342 bytes. This only shows the Plus1's headroom; it says nothing about the scripts.
 
 Q5, Q7, Q9, Q10, Q11, Q13 are unchanged.
+
+## 17. As implemented (2026-12-24)
+
+Differences from the design above, all driven by the measurements in section 16:
+
+- **Paging.** `total` is the size of the whole store, so the loader pages from `offset + items.length`
+  until a page is empty (capped at `CONFIG.maxPages`, 10). A reload with at least one entry therefore
+  costs **two** `KVS.GetMany` calls (the page and the empty page), not one; with no entry it costs one.
+  If the response has no `items` array it is treated as an error and the old map is kept, so the
+  publisher never falls into publish-all on a surprise shape. The object form of `items` is not handled.
+- **Stale reload.** A generation counter (`STATE.loadGen`) makes a late callback of an abandoned reload
+  a no-op. `STATE.loaded` exists in `blu-listener.js` only (the others have no first-load action).
+- **Replay window.** `CONFIG.replayMs` is 7500: about 3 times the measured burst (14 messages, 236 to
+  2527 ms after the subscribe call, one sample).
+- **Not built.** The #276 startup-ordering items for `blu-publisher.js` (scanner after the first load)
+  and `status-listener.js` (subscribe after the first load, wrapping its MQTT callback). The loader
+  of `status-listener.js` still starts at init, its MQTT subscription as before.
+- **Not done.** The convention edits of section 12 (`scripting.md`, `storage.md`, `CLAUDE.md`).
+
+Resource counts after the change (read in the code), per script:
+
+| | `blu-listener` | `blu-publisher` | `status-listener` |
+|---|---|---|---|
+| timers | unchanged, at most 3 | 0 | unchanged |
+| event handlers | 1 (was 1) | 0 (was 1) | 1 (was 1) |
+| status handlers | 1 (was 0) | 1 (was 0) | 1 (was 0) |
+| MQTT subscriptions | 1 (after the first load) | 0 | 1 |
+| concurrent RPCs | reload 1 + `Switch.Set` | reload 1 | reload 1 + unqueued `Switch.Set`/`Toggle` as before |

@@ -6,3 +6,7 @@
 - Scripts done: blu-listener (swap reload, subscribe after first load, replay window 7500 ms = ~3x measured 2527 ms burst), blu-publisher, status-listener (reload only; startup ordering left, out of scope).
 - Decision: GetMany paging ends only on an empty page (total is the store size), so a reload costs 2 calls with a non-empty result; the design's "one GetMany" is wrong by one. Items must be an array; any other shape is treated as an error (keeps the old map, so the publisher never falls into publish-all on a surprise).
 - Listener tests L1..L6 written (blu_reload_test.go); pass x3.
+- Publisher tests (add, remove, failed reload keeps map) and status-listener tests (new package internal/shelly/scripts/status) written.
+- Verified every new test FAILS with the three scripts restored from 55c6e53b (new emulator kept; the tests cannot compile on the old emulator) and passes on the branch.
+- Design doc section 17 records the deviations and resource counts. Convention edits of section 12 not done (CLAUDE.md is the owner's).
+- Next: full make test.

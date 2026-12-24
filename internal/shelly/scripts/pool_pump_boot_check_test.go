@@ -1,43 +1,37 @@
 package scripts
 
 import (
-	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
-	"github.com/asnowfix/home-automation/pkg/shelly/mqtt"
 	"github.com/asnowfix/home-automation/pkg/shelly/script"
 )
 
-// #931: the boot daily check, and with it the forecast fetch, still runs, but
-// only once its delay timer has fired.
+// #931: the boot daily check still runs, but only once its delay timer has
+// fired. #934: it no longer fetches anything; what it decides on is the
+// forecast the daemon retained on the device's result topic. A hot forecast is
+// already waiting when the pump subscribes, on a pump seeded 'winter': it must
+// stay 'winter' until the boot check's delay has elapsed, then become 'summer'.
 func TestPoolPump_BootDailyCheckIsDelayed(t *testing.T) {
 	t.Parallel()
 	const delay = 5 * time.Second
 
-	fetched := make(chan time.Time, 1)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case fetched <- time.Now():
-		default:
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{}`))
-	}))
-	t.Cleanup(srv.Close)
-
-	buf := readPoolPumpScriptWithBootDelay(t, int(delay/time.Millisecond))
+	now := time.Now()
+	mc := newPoolPumpBroker()
+	mc.Retain(poolPumpForecastTopic, poolPumpForecastPayload(t, poolPumpWidePeakHour, "00:00", "23:59"))
 	deviceState := &script.DeviceState{
-		KVS:             pro1KVS(),
-		Storage:         map[string]interface{}{"forecast-url": srv.URL + "?daily=sunrise,sunset"},
-		Schedules:       pro1Schedules(),
+		KVS: poolPumpWindowKVS(poolPumpWideRunHours),
+		Storage: map[string]interface{}{
+			"schedule-mode": "winter",
+			"forecast-url":  poolPumpFakeForecastURL,
+		},
+		Schedules:       poolPumpSummerSchedules(now.Add(2*time.Hour), now.Add(4*time.Hour)),
 		ComponentStatus: pro1ComponentStatus(),
 	}
 
-	ctx, cancel := poolPumpRunContext(t, mqtt.NewMockClient())
+	buf := readPoolPumpScriptWithBootDelay(t, int(delay/time.Millisecond))
+	ctx, cancel := poolPumpRunContext(t, mc)
 	done := make(chan error, 1)
-	start := time.Now()
 	go func() {
 		done <- script.RunWithDeviceState(ctx, "pool-pump.js", buf, false, deviceState)
 	}()
@@ -46,12 +40,26 @@ func TestPoolPump_BootDailyCheckIsDelayed(t *testing.T) {
 		<-done
 	}()
 
-	select {
-	case at := <-fetched:
-		if elapsed := at.Sub(start); elapsed < delay {
-			t.Fatalf("forecast fetched %v after start, want at least %v", elapsed, delay)
+	var initDoneAt time.Time
+	if !waitFor(initTimeout, 50*time.Millisecond, func() bool {
+		_, ok := deviceState.KVSValue("script/pool-pump/schedule-mode")
+		if ok && initDoneAt.IsZero() {
+			initDoneAt = time.Now()
 		}
-	case <-time.After(delay + initTimeout):
-		t.Fatalf("forecast never fetched within %v", delay+initTimeout)
+		return ok
+	}) {
+		t.Fatalf("init timeout")
+	}
+
+	if !waitFor(initTimeout+delay, 100*time.Millisecond, func() bool {
+		v, _ := deviceState.KVSValue("script/pool-pump/schedule-mode")
+		return v == "summer"
+	}) {
+		t.Fatalf("the boot daily check never decided on the retained forecast")
+	}
+	// The delay timer starts at the end of init, which is no earlier than the
+	// moment schedule-mode first appears in KVS, so this bound is conservative.
+	if elapsed := time.Since(initDoneAt); elapsed < delay-time.Second {
+		t.Fatalf("mode decided %v after init, want at least ~%v", elapsed, delay)
 	}
 }

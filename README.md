@@ -580,22 +580,26 @@ myhome ctl follow shelly mezzanine mirroir-salon --follow-id input:0 --switch-id
 Configure a Shelly device to follow a Shelly BLU (Bluetooth Low Energy) device:
 
 ```shell
-myhome ctl follow blu <follower-device> <blu-mac> [flags]
+myhome ctl blu follow <follower-device> <blu-mac> [flags]
 ```
 
 **Example:**
 
 Configure a device to turn on when BLU motion is detected:
 ```shell
-myhome ctl follow blu mezzanine e8:e0:7e:d0:f9:89 --switch-id switch:0 --auto-off 300
+myhome ctl blu follow mezzanine e8:e0:7e:d0:f9:89 --switch-id switch:0 --auto-off 300
 ```
 
 **Flags:**
 - `--switch-id`: Switch ID to operate (default: "switch:0")
 - `--auto-off`: Seconds before auto turning off (default: 300)
-- `--illuminance-min`: Minimum illuminance (lux) to trigger (default: 0)
-- `--illuminance-max`: Maximum illuminance (lux) to trigger (default: 10)
+- `--illuminance-min`: Minimum illuminance (lux) to trigger (default: no lower limit)
+- `--illuminance-max`: Maximum illuminance (lux) to trigger (default: no upper limit)
 - `--next-switch`: Optional next switch ID to turn on after auto-off
+
+Illuminance bounds are lux numbers; percentages are not supported until
+[#249](https://github.com/asnowfix/home-automation/issues/249). Each call replaces the whole follow
+entry, so a limit set earlier is removed unless it is given again.
 
 ### How It Works
 

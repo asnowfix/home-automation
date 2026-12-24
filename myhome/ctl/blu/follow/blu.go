@@ -13,6 +13,7 @@ import (
 	"github.com/asnowfix/home-automation/pkg/shelly"
 	"github.com/asnowfix/home-automation/pkg/shelly/kvs"
 	"github.com/asnowfix/home-automation/pkg/shelly/types"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -29,54 +30,27 @@ var (
 	bluFlagNextSwitch string
 )
 
-// validateIlluminanceValue validates illuminance values (numeric or percentage)
-func validateIlluminanceValue(value string) error {
+// parseIlluminanceValue converts a flag value to the lux number written to KVS.
+// It returns nil for an empty value (no bound), and never returns a string:
+// blu-listener.js only applies numeric bounds. Percentages need #249.
+func parseIlluminanceValue(value string) (any, error) {
+	value = strings.TrimSpace(value)
 	if value == "" {
-		return nil // empty is valid (means not set)
+		return nil, nil
 	}
-
-	// Check if it's a percentage
 	if strings.HasSuffix(value, "%") {
-		percentStr := strings.TrimSuffix(value, "%")
-		percent, err := strconv.ParseFloat(percentStr, 64)
-		if err != nil {
-			return fmt.Errorf("invalid percentage value: %q", value)
-		}
-		if percent < 0 || percent > 100 {
-			return fmt.Errorf("percentage must be between 0%% and 100%%, got: %q", value)
-		}
-		return nil
-	}
-
-	// Check if it's a numeric value
-	_, err := strconv.ParseFloat(value, 64)
-	if err != nil {
-		return fmt.Errorf("invalid illuminance value: %q (must be numeric or percentage like '20%%')", value)
-	}
-	return nil
-}
-
-// parseIlluminanceValue converts string to appropriate type for JSON
-func parseIlluminanceValue(value string) interface{} {
-	if value == "" {
-		return nil
-	}
-
-	// If it's a percentage, keep as string
-	if strings.HasSuffix(value, "%") {
-		return value
+		return nil, fmt.Errorf("percentages are not supported until #249, give a lux number instead of %q", value)
 	}
 
 	// Try to parse as integer first, then float
 	if intVal, err := strconv.Atoi(value); err == nil {
-		return intVal
+		return intVal, nil
 	}
-	if floatVal, err := strconv.ParseFloat(value, 64); err == nil {
-		return floatVal
+	floatVal, err := strconv.ParseFloat(value, 64)
+	if err != nil || math.IsNaN(floatVal) || math.IsInf(floatVal, 0) {
+		return nil, fmt.Errorf("invalid illuminance value: %q (must be a finite lux number)", value)
 	}
-
-	// Fallback to string (should not happen after validation)
-	return value
+	return floatVal, nil
 }
 
 var Cmd = &cobra.Command{
@@ -93,14 +67,11 @@ The <blu-device> can be specified as:
 - Device ID: "shellyblu-e8e07ea60c6f"
 - Device name: "motion-sensor-hallway"
 
-Illuminance values can be specified as:
-- Numeric values (e.g., 10, 50.5) representing lux
-- Percentage values (e.g., "20%", "80%") based on 7-day min/max history
-  - "0%" = minimum illuminance observed in past 7 days
-  - "100%" = maximum illuminance observed in past 7 days
-  - "30%" = 30% between observed min and max values
+Illuminance bounds are lux numbers (e.g. 10, 50.5). Percentages are not
+supported until #249.
 
-Default illuminance_max is "10%" if not specified.`,
+Without --illuminance-max there is no upper light limit. Each call replaces the
+whole follow entry, so a limit set earlier is removed unless it is given again.`,
 	Args: cobra.RangeArgs(1, 2),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		// Scenario 1: List followed BLU devices on a specific device
@@ -123,10 +94,10 @@ Default illuminance_max is "10%" if not specified.`,
 }
 
 func init() {
-	// Defaults: auto_off=300s, illuminance_max=10% (percentage-based), switch_id=switch:0
+	// Defaults: auto_off=300s, no illuminance bounds, switch_id=switch:0
 	Cmd.Flags().IntVar(&bluFlagAutoOff, "auto-off", 300, "Seconds before auto turning off (default 300)")
-	Cmd.Flags().StringVar(&bluFlagIllumMin, "illuminance-min", "", "Minimum illuminance to trigger (numeric lux value or percentage like '20%')")
-	Cmd.Flags().StringVar(&bluFlagIllumMax, "illuminance-max", "", "Maximum illuminance to trigger (numeric lux value or percentage like '80%', default '10%')")
+	Cmd.Flags().StringVar(&bluFlagIllumMin, "illuminance-min", "", "Minimum illuminance in lux to trigger (default: no lower limit)")
+	Cmd.Flags().StringVar(&bluFlagIllumMax, "illuminance-max", "", "Maximum illuminance in lux to trigger (default: no upper limit)")
 	Cmd.Flags().StringVar(&bluFlagSwitchID, "switch-id", "switch:0", "Switch ID to operate, e.g. switch:0")
 	Cmd.Flags().StringVar(&bluFlagNextSwitch, "next-switch", "", "Optional next switch ID to turn on after auto-off (unset by default)")
 }
@@ -143,8 +114,6 @@ func configureBluFollow(cmd *cobra.Command, followerDevice, bluDevice string) er
 		autoOff:       bluFlagAutoOff,
 		illumMin:      bluFlagIllumMin,
 		illumMax:      bluFlagIllumMax,
-		illumMinSet:   cmd.Flags().Changed("illuminance-min"),
-		illumMaxSet:   cmd.Flags().Changed("illuminance-max"),
 		nextSwitch:    bluFlagNextSwitch,
 		nextSwitchSet: cmd.Flags().Changed("next-switch"),
 	})
@@ -162,6 +131,10 @@ func configureBluFollow(cmd *cobra.Command, followerDevice, bluDevice string) er
 	_, err = myhome.Foreach(cmd.Context(), hlog.Logger, followerDevice, options.Via, doSetKVS, []string{kvKey, string(valueBytes)})
 	if err != nil {
 		return err
+	}
+
+	if notice := noUpperLimitNotice(payload); notice != "" {
+		fmt.Println(notice)
 	}
 
 	// Upload and start the blu-listener.js script
@@ -338,19 +311,19 @@ type bluFollowOptions struct {
 	autoOff       int
 	illumMin      string
 	illumMax      string
-	illumMinSet   bool
-	illumMaxSet   bool
 	nextSwitch    string
 	nextSwitchSet bool
 }
 
 // buildBluFollowPayload constructs the KVS payload for blu-listener.js.
-// illuminance_max defaults to "10%" when not explicitly set.
+// An illuminance bound is written only when a value is given.
 func buildBluFollowPayload(opts bluFollowOptions) (map[string]any, error) {
-	if err := validateIlluminanceValue(opts.illumMin); err != nil {
+	illumMin, err := parseIlluminanceValue(opts.illumMin)
+	if err != nil {
 		return nil, fmt.Errorf("invalid illuminance-min: %w", err)
 	}
-	if err := validateIlluminanceValue(opts.illumMax); err != nil {
+	illumMax, err := parseIlluminanceValue(opts.illumMax)
+	if err != nil {
 		return nil, fmt.Errorf("invalid illuminance-max: %w", err)
 	}
 
@@ -359,13 +332,12 @@ func buildBluFollowPayload(opts bluFollowOptions) (map[string]any, error) {
 		"auto_off":  opts.autoOff,
 	}
 
-	if opts.illumMinSet && strings.TrimSpace(opts.illumMin) != "" {
-		payload["illuminance_min"] = parseIlluminanceValue(opts.illumMin)
+	if illumMin != nil {
+		payload["illuminance_min"] = illumMin
 	}
-	if opts.illumMaxSet && strings.TrimSpace(opts.illumMax) != "" {
-		payload["illuminance_max"] = parseIlluminanceValue(opts.illumMax)
-	} else if !opts.illumMaxSet {
-		payload["illuminance_max"] = "10%"
+	// No default upper limit: pending an owner decision (#986).
+	if illumMax != nil {
+		payload["illuminance_max"] = illumMax
 	}
 
 	if opts.nextSwitchSet && strings.TrimSpace(opts.nextSwitch) != "" {
@@ -373,4 +345,18 @@ func buildBluFollowPayload(opts bluFollowOptions) (map[string]any, error) {
 	}
 
 	return payload, nil
+}
+
+// noUpperLimitNotice tells the user that the entry just written has no
+// illuminance_max, or returns "" when it has one.
+func noUpperLimitNotice(payload map[string]any) string {
+	if _, ok := payload["illuminance_max"]; ok {
+		return ""
+	}
+	brightness := "at any brightness"
+	if min, ok := payload["illuminance_min"]; ok {
+		brightness = fmt.Sprintf("at any brightness above %v lux", min)
+	}
+	return "No upper light limit: the light switches on " + brightness + ".\n" +
+		"The follow entry is replaced as a whole, so any earlier limit is removed (set one with --illuminance-max <lux>)."
 }

@@ -1,0 +1,8 @@
+# Progress: #984 / #985 (design docs/design/984-985-blu-reload.md)
+
+- Read design, three scripts, emulator (pkg/shelly/script/run.go, device_state.go), existing blu tests.
+- Plan: emulator first (addStatusHandler + StatusInjector, WriteKVSExternal/DeleteKVSExternal, CallCount, List ignores prefix and honours match, GetMany paged with total = store size), then scripts, then tests.
+- Emulator done (pkg/shelly/script): addStatusHandler + StatusInjector, WriteKVSExternal/DeleteKVSExternal, CallCount, KVSPageSize (default 23), KVS.List ignores prefix and honours match, KVS.GetMany paged with total = store size. Existing pkg tests pass.
+- Scripts done: blu-listener (swap reload, subscribe after first load, replay window 7500 ms = ~3x measured 2527 ms burst), blu-publisher, status-listener (reload only; startup ordering left, out of scope).
+- Decision: GetMany paging ends only on an empty page (total is the store size), so a reload costs 2 calls with a non-empty result; the design's "one GetMany" is wrong by one. Items must be an array; any other shape is treated as an error (keeps the old map, so the publisher never falls into publish-all on a surprise).
+- Listener tests L1..L6 written (blu_reload_test.go); pass x3.

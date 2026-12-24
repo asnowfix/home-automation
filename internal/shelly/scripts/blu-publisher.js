@@ -82,10 +82,16 @@ const CONFIG = {
   // If the script does not own the scanner, it may remain passive even when set to true.
   // Active scan means the scanner will ping back the Bluetooth device to receive all its data, but it will drain the battery faster
   active: false,
+
+  // A reload whose RPC callback never came back is abandoned after this long.
+  loadStaleMs: 30000,
+
+  // Stop paging KVS.GetMany after this many pages (guard against a device that never returns an empty page).
+  maxPages: 10
 };
 
 var STATE = {
-  // In-memory cache of follows loaded from KVS by loadFollowsFromKVS()
+  // In-memory cache of follows loaded from KVS by requestReload()
   // KVS keys are set externally via "myhome ctl blu publish" command
   // Each followed MAC has its own KVS key: publish/shelly-blu/<mac>
   // Empty map = publish ALL BLU events (no filtering)
@@ -93,7 +99,14 @@ var STATE = {
   // This publisher's own device id, read once at start by readRelayId() and
   // added to every published payload as "relay" so the daemon can tell which
   // relays heard one advertisement (#850). Empty = unknown, key omitted.
-  relay: ""
+  relay: "",
+
+  // Reload state (see requestReload). follows is only ever replaced by a
+  // complete new map in one assignment.
+  loading: false,
+  loadAgain: false,
+  loadStartedAt: 0,
+  loadGen: 0
 };
 
 // Polyfill for print function
@@ -176,118 +189,116 @@ function parseSwitchIndex(switchIdStr) {
   return n;
 }
 
-function onKvsGetResponse(k, newMap, onComplete, gresp, gerr) {
-  if (gerr) {
-    log("KVS.Get error for", k, ":", gerr);
-    onComplete();
-    return;
-  }
-  if (!gresp || typeof gresp.value !== "string") {
-    log("KVS.Get error for", k, gerr);
-    onComplete();
-    return;
-  }
-  
-  // Skip keys that don't start with our prefix
+// Adds the publish entry of one KVS item to newMap. Never throws.
+function parseFollowEntry(newMap, k, raw) {
   if (k.indexOf(CONFIG.kvsPrefix) !== 0) {
     log("Skipping non-follow key:", k);
-    onComplete();
     return;
   }
-  
+  if (typeof raw !== "string") {
+    log("Empty value for", k);
+    return;
+  }
   try {
-    var value = JSON.parse(gresp.value);
+    var value = JSON.parse(raw);
     var switchIdStr = value && value.switch_id ? String(value.switch_id) : null;
-    var mac = k.substr(CONFIG.kvsPrefix.length);
-    mac = normalizeMac(mac);
+    var mac = normalizeMac(k.substr(CONFIG.kvsPrefix.length));
     var idx = parseSwitchIndex(switchIdStr);
-    
+
     if (mac && idx !== null) {
       newMap[mac] = {
         switchIdStr: switchIdStr,
         switchIndex: idx,
       };
     } else {
-      log("Ignoring invalid follow entry:", k, gresp.value);
+      log("Ignoring invalid follow entry:", k, raw);
     }
   } catch (e) {
     log("JSON parse error for", k, e);
   }
-  onComplete();
 }
 
-function processKvsKey(k, newMap, onComplete) {
-  Shelly.call("KVS.Get", { key: k }, function(gresp, gerr) {
-    onKvsGetResponse(k, newMap, onComplete, gresp, gerr);
-  });
-}
-
-function onAllKeysProcessed(newMap, callback) {
-  setFollows(newMap);
-  var followCount = Object.keys(newMap).length;
-  if (followCount === 0) {
-    log("Loaded follows: empty - publish-all mode enabled");
-  } else {
-    log("Loaded follows:", followCount, "MACs - filtering mode enabled");
-  }
-  if (callback) callback(true);
-}
-
-function processKeysSequentially(list, newMap, callback, index) {
-  if (index >= list.length) {
-    // All keys processed
-    onAllKeysProcessed(newMap, callback);
-    return;
-  }
-  
-  // Process one key at a time
-  processKvsKey(list[index], newMap, function() {
-    processKeysSequentially(list, newMap, callback, index + 1);
-  });
-}
-
-function onKvsListResponse(callback, resp, err) {
-  if (err) {
-    log("KVS.List error:", err);
-    if (callback) callback(false);
-    return;
-  }
-  
-  // Normalize possible response shapes
-  var list = [];
-  if (resp) {
-    if (resp.keys) {
-      if (Array.isArray(resp.keys)) {
-        list = resp.keys;
-      } else if (typeof resp.keys === "object") {
-        list = Object.keys(resp.keys);
-      }
-    } else if (Array.isArray(resp.items)) {
-      for (var li = 0; li < resp.items.length; li++) {
-        var it = resp.items[li];
-        if (it && it.key) list.push(it.key);
-      }
+// Ends a reload. newMap is null when it failed: the old map is kept (an empty map would mean publish-all, so a failed reload must never install one).
+function finishLoad(newMap) {
+  STATE.loading = false;
+  if (newMap) {
+    setFollows(newMap);
+    var followCount = Object.keys(newMap).length;
+    if (followCount === 0) {
+      log("Loaded follows: empty - publish-all mode enabled");
+    } else {
+      log("Loaded follows:", followCount, "MACs - filtering mode enabled");
     }
   }
-  
-  log("KVS.List keys:", list.length);
-  var newMap = {};
-  
-  if (!list || !list.length) {
-    setFollows(newMap);
-    log("No followed MACs - publish-all mode enabled");
-    if (callback) callback(true);
-    return;
+  if (STATE.loadAgain) {
+    STATE.loadAgain = false;
+    requestReload();
   }
-
-  // Process keys sequentially to avoid "too many calls in progress"
-  processKeysSequentially(list, newMap, callback, 0);
 }
 
-function loadFollowsFromKVS(callback) {
-  Shelly.call("KVS.List", { prefix: CONFIG.kvsPrefix }, function(resp, err) {
-    onKvsListResponse(callback, resp, err);
-  });
+// One page of KVS.GetMany. "total" is the size of the whole store, not the
+// number of matches, and pages are partial (1.7.5: 23 items for 26 matches),
+// so the only end marker is an empty page.
+function onGetMany(newMap, offset, pages, gen, resp, errCode, errMsg) {
+  if (gen !== STATE.loadGen) return;
+  try {
+    if (errCode) {
+      log("reload error:", errCode, errMsg);
+      finishLoad(null);
+      return;
+    }
+    if (!resp || !Array.isArray(resp.items)) {
+      log("reload: unexpected KVS.GetMany response");
+      finishLoad(null);
+      return;
+    }
+    var items = resp.items;
+    if (items.length === 0) {
+      finishLoad(newMap);
+      return;
+    }
+    for (var i = 0; i < items.length; i++) {
+      parseFollowEntry(newMap, String(items[i].key), items[i].value);
+    }
+    if (pages + 1 >= CONFIG.maxPages) {
+      finishLoad(newMap);
+      return;
+    }
+    loadPage(newMap, offset + items.length, pages + 1, gen);
+  } catch (e) {
+    log("reload error:", e);
+    finishLoad(null);
+  }
+}
+
+function loadPage(newMap, offset, pages, gen) {
+  Shelly.call("KVS.GetMany", { match: CONFIG.kvsPrefix + "*", offset: offset }, onGetMany.bind(null, newMap, offset, pages, gen));
+}
+
+// Reload every follow from KVS: one request (plus the empty last page), at most
+// one in flight and one more pending, whatever the number of KVS writes.
+function requestReload() {
+  var now = Date.now();
+  if (STATE.loading && now - STATE.loadStartedAt < CONFIG.loadStaleMs) {
+    STATE.loadAgain = true;
+    return;
+  }
+  STATE.loading = true;
+  STATE.loadStartedAt = now;
+  STATE.loadGen++;
+  loadPage({}, 0, 0, STATE.loadGen);
+}
+
+// Any KVS write on the device (a key we do not follow included) is announced as
+// a "sys" status delta with kvs_rev; no "kvs" event exists (#984).
+function onStatus(status) {
+  try {
+    if (status && status.component === "sys" && status.delta && "kvs_rev" in status.delta) {
+      requestReload();
+    }
+  } catch (e) {
+    log("status handler error:", e);
+  }
 }
 
 /******************* STOP CHANGE HERE *******************/
@@ -745,34 +756,13 @@ function initBLEScanner() {
   BLE.Scanner.Subscribe(BLEScanCallback);
 }
 
-function onEventData(eventData) {
-  try {
-    if (eventData && eventData.info && eventData.info.event === "kvs") {
-      var kvsEvent = eventData.info;
-      // Check if the KVS change affects our prefix
-      if (kvsEvent.key && kvsEvent.key.indexOf(CONFIG.kvsPrefix) === 0) {
-        log("KVS change detected for key:", kvsEvent.key, "action:", kvsEvent.action);
-        loadFollowsFromKVS();
-      }
-    } else if (eventData && eventData.info && eventData.info.event === "script_stop") {
-      log("Script stopping");
-    }
-  } catch (e) {
-    log("Error handling event:", e);
-  }
-}
-
-function subscribeKvsEvents() {
-  Shelly.addEventHandler(onEventData);
-  log("Subscribed to KVS change events");
-}
-
 // Init, only if the Shelly object is available
 if (typeof Shelly !== "undefined") {
   log("Script starting...");
   readRelayId();
-  loadFollowsFromKVS();
+  // Registered before the first reload, so a KVS write cannot fall between the two.
+  Shelly.addStatusHandler(onStatus);
+  requestReload();
   initBLEScanner();
-  subscribeKvsEvents();
   log("Script initialization complete");
 }

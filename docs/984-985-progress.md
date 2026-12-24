@@ -10,4 +10,4 @@
 - Verified every new test FAILS with the three scripts restored from 55c6e53b (new emulator kept; the tests cannot compile on the old emulator) and passes on the branch.
 - Design doc section 17 records the deviations and resource counts. Convention edits of section 12 not done (CLAUDE.md is the owner's).
 - Next: full make test.
-- Full run: `make test` (default TESTFLAGS=-race) cannot run on this machine: ThreadSanitizer "unsupported VMA range" fails ~20 packages in 0.01s each, unrelated to this change. `make test TESTFLAGS=` passed (exit 0, 77 packages ok, about 155 s wall clock).
+- Full run: `make test` (default TESTFLAGS=-race) cannot run on this machine: ThreadSanitizer "unsupported VMA range" fails ~20 packages in 0.01s each, unrelated to this change. `make test TESTFLAGS=` passed (exit 0, 77 packages ok, 71 s wall clock).

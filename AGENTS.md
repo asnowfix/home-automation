@@ -140,6 +140,12 @@ Device authorizations are bounded and explicit — which devices, which operatio
 are listed in `.claude/skills/shelly/references/field-discipline.md`. Anything not listed is not
 authorized.
 
+**An upload to a production device cannot be delegated to a sub-agent.** The permission check refuses
+a script upload to `filtration-hiver` unless the owner has confirmed it in the session that runs it;
+a coordinator's go-ahead relayed to the agent does not count (2026-12-20, #938: the agent stopped and
+the test waited for the owner). Get the owner's confirmation first, then run the upload from the
+main session, and brief any agent for the read-only and test parts only.
+
 ---
 
 ## Go Development

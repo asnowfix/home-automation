@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -192,6 +193,13 @@ func createShellyRuntime(ctx context.Context, mc mqtt.Client, handlers *[]handle
 		}
 
 		log.Info("Shelly.call()", "method", method, "params", params.Export())
+		deviceState.recordCall(method)
+		if code, failed := deviceState.takeCallFailure(method); failed {
+			if callable, ok := goja.AssertFunction(callback); ok {
+				callable(goja.Undefined(), goja.Null(), vm.ToValue(code), vm.ToValue("injected failure"), userdata)
+			}
+			return goja.Undefined()
+		}
 
 		if fn, ok := methods[method]; ok {
 			result, err := fn(vm, method, params, callback, userdata)
@@ -213,9 +221,28 @@ func createShellyRuntime(ctx context.Context, mc mqtt.Client, handlers *[]handle
 		}
 	})
 
-	// Shelly.addStatusHandler(callback, userdata)
+	// Shelly.addStatusHandler(callback, userdata): callbacks are stored and
+	// called with each notification a test sends on DeviceState.StatusInjector.
+	// Nothing else produces one: the emulator does not synthesise status changes.
+	sh := &statusHandlers{}
+	connectHandlers := &statusHandlers{}
+	startedAt := time.Now()
+	// Shelly.getUptimeMs(): milliseconds since the script runtime started.
+	shellyObj.Set("getUptimeMs", func(call goja.FunctionCall) goja.Value {
+		return vm.ToValue(time.Since(startedAt).Milliseconds())
+	})
 	shellyObj.Set("addStatusHandler", func(call goja.FunctionCall) goja.Value {
-		log.V(1).Info("Shelly.addStatusHandler placeholder")
+		callback := call.Argument(0)
+		userdata := goja.Undefined()
+		if len(call.Arguments) > 1 {
+			userdata = call.Argument(1)
+		}
+		if callable, ok := goja.AssertFunction(callback); ok {
+			sh.handlers = append(sh.handlers, eventHandler{callback: callable, userdata: userdata})
+			log.V(1).Info("Shelly.addStatusHandler registered", "handlers", len(sh.handlers))
+		} else {
+			log.Error(nil, "Shelly.addStatusHandler callback is not a function")
+		}
 		return goja.Undefined()
 	})
 
@@ -638,7 +665,15 @@ func createShellyRuntime(ctx context.Context, mc mqtt.Client, handlers *[]handle
 	// MQTT.isConnected() — https://shelly-api-docs.shelly.cloud/gen2/Scripts/ShellyScriptLanguageFeatures#mqttisconnected
 	// The mock client is always treated as connected.
 	mqttObj.Set("isConnected", func(call goja.FunctionCall) goja.Value {
-		return vm.ToValue(true)
+		return vm.ToValue(deviceState.MQTTConnected())
+	})
+	// MQTT.setConnectHandler(cb): one callback, replaced by a later call (assumed
+	// per script). Called on DeviceState.SetMQTTConnected(true).
+	mqttObj.Set("setConnectHandler", func(call goja.FunctionCall) goja.Value {
+		if callable, ok := goja.AssertFunction(call.Argument(0)); ok {
+			connectHandlers.handlers = []eventHandler{{callback: callable, userdata: goja.Undefined()}}
+		}
+		return goja.Undefined()
 	})
 	vm.Set("MQTT", mqttObj)
 
@@ -785,6 +820,15 @@ func createShellyRuntime(ctx context.Context, mc mqtt.Client, handlers *[]handle
 		})
 	}
 
+	// Same for status notifications (Shelly.addStatusHandler).
+	if deviceState.StatusInjector != nil {
+		*handlers = append(*handlers, &statusForwarder{ch: deviceState.StatusInjector, sh: sh})
+	}
+
+	if deviceState.ConnectInjector != nil {
+		*handlers = append(*handlers, &connectForwarder{ch: deviceState.ConnectInjector, sh: connectHandlers})
+	}
+
 	// If the caller provided a schedule-eval-injection channel (for tests),
 	// wire it up so a JSON {"code": "..."} sent to it is run against the
 	// script's global scope, exactly as a real device's Schedule.eval ->
@@ -810,6 +854,49 @@ type testEventForwarder struct {
 func (f *testEventForwarder) Wait() <-chan []byte { return f.ch }
 func (f *testEventForwarder) Handle(ctx context.Context, vm *goja.Runtime, msg []byte) error {
 	return f.eh.Handle(ctx, vm, msg)
+}
+
+// statusHandlers holds the callbacks of Shelly.addStatusHandler.
+type statusHandlers struct {
+	handlers []eventHandler
+}
+
+// statusForwarder reads pre-encoded JSON status notifications from a
+// test-controlled channel and calls every Shelly.addStatusHandler callback.
+type statusForwarder struct {
+	ch <-chan []byte
+	sh *statusHandlers
+}
+
+func (f *statusForwarder) Wait() <-chan []byte { return f.ch }
+func (f *statusForwarder) Handle(ctx context.Context, vm *goja.Runtime, msg []byte) error {
+	var status map[string]interface{}
+	if err := json.Unmarshal(msg, &status); err != nil {
+		return fmt.Errorf("statusForwarder: decode status: %w", err)
+	}
+	obj := vm.ToValue(status)
+	for _, h := range f.sh.handlers {
+		if _, err := h.callback(goja.Undefined(), obj, h.userdata); err != nil {
+			logr.FromContextOrDiscard(ctx).Error(err, "Status handler failed", "status", status)
+		}
+	}
+	return nil
+}
+
+// connectForwarder calls the MQTT.setConnectHandler callback for each message.
+type connectForwarder struct {
+	ch <-chan []byte
+	sh *statusHandlers
+}
+
+func (f *connectForwarder) Wait() <-chan []byte { return f.ch }
+func (f *connectForwarder) Handle(ctx context.Context, vm *goja.Runtime, msg []byte) error {
+	for _, h := range f.sh.handlers {
+		if _, err := h.callback(goja.Undefined(), goja.Undefined(), h.userdata); err != nil {
+			logr.FromContextOrDiscard(ctx).Error(err, "MQTT connect handler failed")
+		}
+	}
+	return nil
 }
 
 // scheduleEvalForwarder is a handler that reads {"code": "..."} requests from
@@ -874,21 +961,24 @@ func createMethodsMap(ctx context.Context, eh *eventsHandler, deviceState *Devic
 			}
 			return nil, nil
 		},
-		// KVS.List — enumerate keys matching an optional prefix
+		// KVS.List — enumerate keys matching an optional "match" pattern.
+		// "prefix" is deliberately NOT honoured: the firmware ignores it
+		// (KVS.List {prefix:"script/watchdog"} returned all 29 keys, 1.7.5, #984),
+		// so honouring it here hid the cost of listing the whole store.
 		// https://shelly-api-docs.shelly.cloud/gen2/ComponentsAndServices/KVS#kvslist
 		"kvs.list": func(vm *goja.Runtime, method string, params goja.Value, callback goja.Value, userdata goja.Value) (interface{}, error) {
-			prefix := ""
+			match := ""
 			if !goja.IsUndefined(params) && !goja.IsNull(params) {
 				paramsObj := params.ToObject(vm)
-				if p := paramsObj.Get("prefix"); p != nil && !goja.IsUndefined(p) && !goja.IsNull(p) {
-					prefix = p.String()
+				if p := paramsObj.Get("match"); p != nil && !goja.IsUndefined(p) && !goja.IsNull(p) {
+					match = p.String()
 				}
 			}
 
 			kvs := deviceState.GetKVS()
 			keys := make([]string, 0)
 			for k := range kvs {
-				if strings.HasPrefix(k, prefix) {
+				if matchKVS(match, k) {
 					keys = append(keys, k)
 				}
 			}
@@ -947,24 +1037,83 @@ func createMethodsMap(ctx context.Context, eh *eventsHandler, deviceState *Devic
 			}
 			return nil, nil
 		},
+		// KVS.GetMany {match, offset}: items are filtered by "match" and PAGED,
+		// and "total" is the size of the WHOLE store, not the number of
+		// matches (1.7.5: total 29 for any match, 23 items returned for 26
+		// matches, #984). A caller must page from offset+len(items) until a
+		// page comes back empty.
 		"kvs.getmany": func(vm *goja.Runtime, method string, params goja.Value, callback goja.Value, userdata goja.Value) (interface{}, error) {
 			// emulate https://shelly-api-docs.shelly.cloud/gen2/ComponentsAndServices/KVS#kvsgetmany
 			if !goja.IsUndefined(callback) && !goja.IsNull(callback) {
 				if callable, ok := goja.AssertFunction(callback); ok {
+					match := ""
+					offset := 0
+					if !goja.IsUndefined(params) && !goja.IsNull(params) {
+						paramsObj := params.ToObject(vm)
+						if p := paramsObj.Get("match"); p != nil && !goja.IsUndefined(p) && !goja.IsNull(p) {
+							match = p.String()
+						}
+						if p := paramsObj.Get("offset"); p != nil && !goja.IsUndefined(p) && !goja.IsNull(p) {
+							offset = int(p.ToInteger())
+						}
+					}
+					pageSize := deviceState.KVSPageSize
+					if pageSize <= 0 {
+						pageSize = defaultKVSPageSize
+					}
 					kvs := deviceState.GetKVS()
-					items := make([]interface{}, 0, len(kvs))
-					for key, value := range kvs {
+					// offset indexes the WHOLE store (sorted), then match filters and the
+					// page holds up to pageSize matches: measured on 1.7.5 with 26 matching
+					// keys, offset 0 and 1 gave 23 items, offset 23 gave 4 (it would be 3 if
+					// offset counted matches). So offset+len(items) may re-read entries but
+					// never skips one.
+					all := make([]string, 0, len(kvs))
+					for key := range kvs {
+						all = append(all, key)
+					}
+					sort.Strings(all)
+					total := len(all)
+					if deviceState.KVSMatchOffsets {
+						// 2.2.2: filter first; offset indexes the matches
+						matches := all[:0:0]
+						for _, key := range all {
+							if matchKVS(match, key) {
+								matches = append(matches, key)
+							}
+						}
+						all = matches
+						total = len(matches)
+						if offset > 0 && offset >= total {
+							callable(goja.Undefined(), goja.Null(), vm.ToValue(-103),
+								vm.ToValue(fmt.Sprintf("Invalid argument 'offset': should be >= 0 and < %d!", total)), userdata)
+							return nil, nil
+						}
+					}
+					if offset > len(all) {
+						offset = len(all)
+					}
+					keys := make([]string, 0, pageSize)
+					for _, key := range all[offset:] {
+						if len(keys) >= pageSize {
+							break
+						}
+						if deviceState.KVSMatchOffsets || matchKVS(match, key) {
+							keys = append(keys, key)
+						}
+					}
+					items := make([]interface{}, 0, len(keys))
+					for _, key := range keys {
 						items = append(items, map[string]interface{}{
 							"key":   key,
 							"etag":  "0DhkTpVgJk9zc2soEXlpoLrw==",
-							"value": value,
+							"value": kvs[key],
 						})
 					}
 
 					result := map[string]interface{}{
 						"items":  items,
-						"offset": 0,
-						"total":  len(items),
+						"offset": offset,
+						"total":  total,
 					}
 					// Call: callback(result, error_code, error_message)
 					ret, err := callable(goja.Undefined(), vm.ToValue(result), vm.ToValue(0), goja.Null(), userdata)

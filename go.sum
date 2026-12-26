@@ -42,8 +42,8 @@ github.com/go-sourcemap/sourcemap v2.1.4+incompatible h1:a+iTbH5auLKxaNwQFg0B+TC
 github.com/go-sourcemap/sourcemap v2.1.4+incompatible/go.mod h1:F8jJfvm2KbVjc5NqelyYJmf/v5J0dwNLS2mL4sNA1Jg=
 github.com/go-sql-driver/mysql v1.8.1 h1:LedoTUt/eveggdHS9qUFC1EFSa8bU2+1pZjSRpvNJ1Y=
 github.com/go-sql-driver/mysql v1.8.1/go.mod h1:wEBSXgmK//2ZFJyE+qWnIsVGmvmEKlqwuVSjsCm7DZg=
-github.com/go-viper/mapstructure/v2 v2.5.0 h1:vM5IJoUAy3d7zRSVtIwQgBj7BiWtMPfmPEgAXnvj1Ro=
-github.com/go-viper/mapstructure/v2 v2.5.0/go.mod h1:oJDH3BJKyqBA2TXFhDsKDGDTlndYOZ6rGS0BRZIxGhM=
+github.com/go-viper/mapstructure/v2 v2.6.0 h1:UMNJPL8AWYJALWOsrdHf90VZIHi0WB1ICFrIlbUrtWs=
+github.com/go-viper/mapstructure/v2 v2.6.0/go.mod h1:oJDH3BJKyqBA2TXFhDsKDGDTlndYOZ6rGS0BRZIxGhM=
 github.com/goccy/go-yaml v1.19.2 h1:PmFC1S6h8ljIz6gMRBopkjP1TVT7xuwrButHID66PoM=
 github.com/goccy/go-yaml v1.19.2/go.mod h1:XBurs7gK8ATbW4ZPGKgcbrY1Br56PdM69F7LkFRi1kA=
 github.com/golang/protobuf v1.5.4 h1:i7eJL8qZTpSEXOPTxNKhASYpMn+8e5Q6AdndVa1dWek=
@@ -74,8 +74,8 @@ github.com/inconshreveable/mousetrap v1.1.0 h1:wN+x4NVGpMsO7ErUn/mUI3vEoE6Jt13X2
 github.com/inconshreveable/mousetrap v1.1.0/go.mod h1:vpF70FUmC8bwa3OWnCshd2FqLfsEA9PFc4w1p2J65bw=
 github.com/j-iot/tapo-go v0.0.0-20210626000425-49dce7306511 h1:VGSg5l0joCMqYiYo+8WUsaD6QEFWUEZnBHTnzL9qB0A=
 github.com/j-iot/tapo-go v0.0.0-20210626000425-49dce7306511/go.mod h1:ysYyc76QmL9sY0iQ/dFl1j7SgQxMqy05rODgoesRfhU=
-github.com/jackpal/gateway v1.2.2 h1:TnC2yj+E+ymIVLG213IBKlWnT2tGIKhOEbEOfS9Wge0=
-github.com/jackpal/gateway v1.2.2/go.mod h1:P6IjaOZwqy4Z9OnG1hfuKCOFElIVY9DCh+0OuHaxIo0=
+github.com/jackpal/gateway v1.2.5 h1:sEWjRn2Z6RrVf4bKw6hfJKL9cu0r6tE2p78Pm5TBNTA=
+github.com/jackpal/gateway v1.2.5/go.mod h1:A0Mx2U+xetQX4nCKostTZfZ9+MlfOQhNEOxFce8GVdY=
 github.com/jinzhu/copier v0.3.5 h1:GlvfUwHk62RokgqVNvYsku0TATCF7bAHVwEXoBh3iJg=
 github.com/jinzhu/copier v0.3.5/go.mod h1:DfbEm0FYsaqBcKcFuvmOZb218JkPGtvSHsKg8S8hyyg=
 github.com/jmoiron/sqlx v1.4.0 h1:1PLqN7S1UYp5t4SrVVnt4nUVNemrDAtxlulVe+Qgm3o=
@@ -166,8 +166,8 @@ go.opentelemetry.io/otel/metric v1.48.0 h1:cnE2xH39/AzZLwuCs5Z8f0y92kdskuAz25cSU
 go.opentelemetry.io/otel/metric v1.48.0/go.mod h1:sgzQ/mqhJzbrA2xUtO3Bh7bqoDwZxtuE1tXBJfS9Lhw=
 go.opentelemetry.io/otel/sdk v1.48.0 h1:qlsDCB0xHG2Fp0MRlPAIoK/I7aMKKJJJCbLfY7U7uQI=
 go.opentelemetry.io/otel/sdk v1.48.0/go.mod h1:FrKDqW0po4chr9XJ48sR8borRbMZ/ym10xrMWQETzFM=
-go.opentelemetry.io/otel/sdk/metric v1.47.0 h1:lfISg2j93VT6yqdk9OfUaZmw/GfcZqCCV3jdXtsPnKw=
-go.opentelemetry.io/otel/sdk/metric v1.47.0/go.mod h1:ypLp+mW1Nt2x+Szt3b5/i1syodyts49lMOwxpDI3VGw=
+go.opentelemetry.io/otel/sdk/metric v1.48.0 h1:zu7cDV8E+M/ZMSHuG4xXp+mJerzJZ9Gvd9PVqzPPa4s=
+go.opentelemetry.io/otel/sdk/metric v1.48.0/go.mod h1:QuH0bjjuGpdityXBrF3+JmVRvyvKRJeCk3NxBgiQzCo=
 go.opentelemetry.io/otel/trace v1.48.0 h1:iHfNaHEbGEuR+KbEI9A53POz65oqZN4Et+QcRma2iGk=
 go.opentelemetry.io/otel/trace v1.48.0/go.mod h1:bwi5DwkYvU0t4AhGnAkfZ4YJDQosiB0zKnba7+bxvTU=
 go.yaml.in/yaml/v2 v2.4.5 h1:a5nxWvYi94DRl6QSLlTbLpVmutgx2qg8EVjnJtuFpwI=

@@ -6,7 +6,7 @@ toolchain go1.26.12
 
 require (
 	github.com/go-logr/logr v1.4.4
-	github.com/jackpal/gateway v1.2.2
+	github.com/jackpal/gateway v1.2.5
 )
 
 require (

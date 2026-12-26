@@ -782,8 +782,8 @@ Q5, Q7, Q9, Q10, Q11, Q13 are unchanged.
 Differences from the design above, all driven by the measurements in section 16:
 
 - **Paging.** `total` is the size of the whole store, so the loader pages from `offset + items.length`
-  until a page is empty. A reload with at least one entry costs **two or more** `KVS.GetMany` calls
-  (the page and the empty page), not one; with no entry it costs one. Measured offset semantics
+  until a page is empty. On 1.7.5 a reload with at least one entry costs **two or more** `KVS.GetMany` calls
+  (the page and the empty page); with no entry it costs one. On 2.2.2 it costs one (see below). Measured offset semantics
   (Plus1, 1.7.5, 26 matching keys in a 29-key store): offset 0 and 1 give 23 items, offset 23 gives 4,
   so `offset` indexes the whole store and the page holds up to 23 matches. `offset + items.length`
   can therefore re-read entries (the map dedupes by key) but never skips one. The cost: when the
@@ -796,6 +796,16 @@ Differences from the design above, all driven by the measurements in section 16:
   a no-op. Staleness and the replay window use `Shelly.getUptimeMs()` when it exists, else
   `Date.now()` (SNTP can jump the wall clock right after boot); whether 1.7.5 / 2.2.2 have it is not
   measured.
+- **GetMany semantics differ per firmware (measured).** Plus1 1.7.5: `total` is the store size, `offset`
+  indexes the store, an empty page ends the list. Mini 1 Gen3 2.2.2 (store of 3 keys, 1 follow): `total`
+  is the match count (1), `offset` indexes the matches, and `offset >= total` is error `-103` ("Invalid
+  argument 'offset': should be >= 0 and < 1!"), never an empty page; `{match:"*", offset:1}` starts at
+  the second key. Offset 0 with zero matches on 2.2.2 is unmeasured (the emulator returns an empty
+  page). The loader therefore ends the list when a page is empty, or when `offset + items.length >=
+  total` (exact on 2.2.2; on 1.7.5 it can only be reached past the end of the store), and treats an
+  error on any page after the first as the end of the list (log line, newMap kept). An error on the
+  first page is a failure (old map kept, retry). On 2.2.2 a reload with N matches in one page costs 1
+  call. `DeviceState.KVSMatchOffsets` makes the emulator answer as 2.2.2; the reload tests run under both.
 - **First-load failure.** With no good map yet, a failed load is retried by a one-shot timer, 5 times,
   5 s apart (`CONFIG.retries`, `CONFIG.retryMs`). `blu-publisher.js` logs a warning that it is
   publishing everything until a list loads. Later failures keep the old map and wait for the next

@@ -236,6 +236,11 @@ func startReloadPublisher(t *testing.T, kvs map[string]interface{}, before func(
 	return state, published, func() { cancel(); <-done }
 }
 
+// onFirmware222 makes the emulator answer KVS.GetMany as the Gen3 2.2.2 does.
+func onFirmware(fw222 bool) func(*script.DeviceState) {
+	return func(d *script.DeviceState) { d.KVSMatchOffsets = fw222 }
+}
+
 func emitAdvert(state *script.DeviceState, mac string) {
 	req, _ := json.Marshal(map[string]string{"code": `emitData({address:"` + mac + `",rssi:-70,pid:3,motion:1})`})
 	state.ScheduleEvalInjector <- req
@@ -256,52 +261,56 @@ const bluPubFollowValue = `{"switch_id":"switch:0"}`
 // publisher publishes everything; once publish/shelly-blu/<A> is written (a
 // kvs_rev status notification, no "kvs" event), only A is published.
 func TestBluPublisher_KVSReloadAddsPublishEntry(t *testing.T) {
-	const a, b = "aa:bb:cc:00:00:0a", "aa:bb:cc:00:00:0b"
-	state, pub, stop := startReloadPublisher(t, map[string]interface{}{}, nil, a, b)
-	defer stop()
+	eachFirmware(t, func(t *testing.T, fw222 bool) {
+		const a, b = "aa:bb:cc:00:00:0a", "aa:bb:cc:00:00:0b"
+		state, pub, stop := startReloadPublisher(t, map[string]interface{}{}, onFirmware(fw222), a, b)
+		defer stop()
 
-	emitAdvert(state, b)
-	if !wasPublished(pub[b], 2*time.Second) {
-		t.Fatal("publish-all mode: B must be published while no publish entry exists")
-	}
+		emitAdvert(state, b)
+		if !wasPublished(pub[b], 2*time.Second) {
+			t.Fatal("publish-all mode: B must be published while no publish entry exists")
+		}
 
-	before := state.CallCount("kvs.getmany")
-	state.WriteKVSExternal("publish/shelly-blu/"+a, bluPubFollowValue)
-	waitCalls(t, state, "kvs.getmany", before+reloadGetManyCalls)
+		before := state.CallCount("kvs.getmany")
+		state.WriteKVSExternal("publish/shelly-blu/"+a, bluPubFollowValue)
+		waitReloaded(t, state, before)
 
-	emitAdvert(state, b)
-	if wasPublished(pub[b], 500*time.Millisecond) {
-		t.Error("B was published after the reload: only A is followed now")
-	}
-	emitAdvert(state, a)
-	if !wasPublished(pub[a], 2*time.Second) {
-		t.Error("A (followed) was not published")
-	}
-	if n := state.BLEScannerStarts(); n != 1 {
-		t.Errorf("BLE.Scanner.Start called %d times, a reload must not restart the scanner", n)
-	}
+		emitAdvert(state, b)
+		if wasPublished(pub[b], 500*time.Millisecond) {
+			t.Error("B was published after the reload: only A is followed now")
+		}
+		emitAdvert(state, a)
+		if !wasPublished(pub[a], 2*time.Second) {
+			t.Error("A (followed) was not published")
+		}
+		if n := state.BLEScannerStarts(); n != 1 {
+			t.Errorf("BLE.Scanner.Start called %d times, a reload must not restart the scanner", n)
+		}
+	})
 }
 
 // TestBluPublisher_KVSReloadRemovesPublishEntry (#984): deleting the last
 // publish entry puts the publisher back in publish-all mode.
 func TestBluPublisher_KVSReloadRemovesPublishEntry(t *testing.T) {
-	const a, b = "aa:bb:cc:00:00:1a", "aa:bb:cc:00:00:1b"
-	state, pub, stop := startReloadPublisher(t, map[string]interface{}{"publish/shelly-blu/" + a: bluPubFollowValue}, nil, a, b)
-	defer stop()
+	eachFirmware(t, func(t *testing.T, fw222 bool) {
+		const a, b = "aa:bb:cc:00:00:1a", "aa:bb:cc:00:00:1b"
+		state, pub, stop := startReloadPublisher(t, map[string]interface{}{"publish/shelly-blu/" + a: bluPubFollowValue}, onFirmware(fw222), a, b)
+		defer stop()
 
-	emitAdvert(state, b)
-	if wasPublished(pub[b], 500*time.Millisecond) {
-		t.Fatal("B was published while only A is followed")
-	}
+		emitAdvert(state, b)
+		if wasPublished(pub[b], 500*time.Millisecond) {
+			t.Fatal("B was published while only A is followed")
+		}
 
-	before := state.CallCount("kvs.getmany")
-	state.DeleteKVSExternal("publish/shelly-blu/" + a)
-	waitCalls(t, state, "kvs.getmany", before+1)
+		before := state.CallCount("kvs.getmany")
+		state.DeleteKVSExternal("publish/shelly-blu/" + a)
+		waitReloaded(t, state, before)
 
-	emitAdvert(state, b)
-	if !wasPublished(pub[b], 2*time.Second) {
-		t.Fatal("B was not published after the last publish entry was deleted (publish-all expected)")
-	}
+		emitAdvert(state, b)
+		if !wasPublished(pub[b], 2*time.Second) {
+			t.Fatal("B was not published after the last publish entry was deleted (publish-all expected)")
+		}
+	})
 }
 
 // TestBluPublisher_FailedReloadKeepsMap (#984): a reload that fails must keep
@@ -343,7 +352,7 @@ func TestBluPublisher_FirstLoadFailureIsRetried(t *testing.T) {
 	if !wasPublished(pub[b], 2*time.Second) {
 		t.Fatal("test setup: with the first load failed the publisher should publish everything")
 	}
-	waitCalls(t, state, "kvs.getmany", 1+reloadGetManyCalls) // failed call, then the retry
+	waitCalls(t, state, "kvs.getmany", 2) // failed call, then the retry
 	time.Sleep(100 * time.Millisecond)
 	emitAdvert(state, b)
 	if wasPublished(pub[b], 500*time.Millisecond) {

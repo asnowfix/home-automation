@@ -1072,6 +1072,23 @@ func createMethodsMap(ctx context.Context, eh *eventsHandler, deviceState *Devic
 						all = append(all, key)
 					}
 					sort.Strings(all)
+					total := len(all)
+					if deviceState.KVSMatchOffsets {
+						// 2.2.2: filter first; offset indexes the matches
+						matches := all[:0:0]
+						for _, key := range all {
+							if matchKVS(match, key) {
+								matches = append(matches, key)
+							}
+						}
+						all = matches
+						total = len(matches)
+						if offset > 0 && offset >= total {
+							callable(goja.Undefined(), goja.Null(), vm.ToValue(-103),
+								vm.ToValue(fmt.Sprintf("Invalid argument 'offset': should be >= 0 and < %d!", total)), userdata)
+							return nil, nil
+						}
+					}
 					if offset > len(all) {
 						offset = len(all)
 					}
@@ -1080,7 +1097,7 @@ func createMethodsMap(ctx context.Context, eh *eventsHandler, deviceState *Devic
 						if len(keys) >= pageSize {
 							break
 						}
-						if matchKVS(match, key) {
+						if deviceState.KVSMatchOffsets || matchKVS(match, key) {
 							keys = append(keys, key)
 						}
 					}
@@ -1096,7 +1113,7 @@ func createMethodsMap(ctx context.Context, eh *eventsHandler, deviceState *Devic
 					result := map[string]interface{}{
 						"items":  items,
 						"offset": offset,
-						"total":  len(kvs),
+						"total":  total,
 					}
 					// Call: callback(result, error_code, error_message)
 					ret, err := callable(goja.Undefined(), vm.ToValue(result), vm.ToValue(0), goja.Null(), userdata)

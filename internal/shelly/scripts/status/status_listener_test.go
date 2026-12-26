@@ -100,7 +100,7 @@ func TestStatusListener_KVSReloadAddsFollow(t *testing.T) {
 
 	before := state.CallCount("kvs.getmany")
 	state.WriteKVSExternal("follow/status/"+dev, followValue)
-	if !waitFor(3*time.Second, 5*time.Millisecond, func() bool { return state.CallCount("kvs.getmany") >= before+2 }) {
+	if !waitFor(3*time.Second, 5*time.Millisecond, func() bool { return state.CallCount("kvs.getmany") >= before+1 }) {
 		t.Fatalf("no reload after the kvs_rev notification (KVS.GetMany calls: %d, was %d)", state.CallCount("kvs.getmany"), before)
 	}
 

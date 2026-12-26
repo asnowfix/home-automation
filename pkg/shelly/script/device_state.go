@@ -73,6 +73,14 @@ type DeviceState struct {
 	// callFailures makes the next N calls of a method fail, see FailNextCalls.
 	callFailures map[string]*callFailure
 
+	// KVSMatchOffsets selects the KVS.GetMany semantics measured on a Shelly
+	// Mini 1 Gen3, firmware 2.2.2: "total" is the number of matches, "offset"
+	// indexes the matches, and offset >= total is error -103 ("Invalid argument
+	// 'offset'..."). With offset 0 and no match it returns an empty page
+	// (unmeasured). Default false: the Plus1 1.7.5 semantics (total = store
+	// size, offset indexes the whole store).
+	KVSMatchOffsets bool `json:"-"`
+
 	// KVSPageSize is the largest number of items one KVS.GetMany call returns;
 	// the device pages its results (23 items returned for 26 matches, 1.7.5).
 	// Zero means defaultKVSPageSize.

@@ -285,13 +285,20 @@ function finishLoad(newMap) {
   }
 }
 
-// One page of KVS.GetMany. "total" is the size of the whole store, not the
-// number of matches, and pages are partial (1.7.5: 23 items for 26 matches),
-// so the only end marker is an empty page.
+// One page of KVS.GetMany. Pages are partial (1.7.5: 23 items for 26 matches).
+// 1.7.5: "total" is the size of the whole store and offset indexes the store;
+// the empty page ends the list. 2.2.2: "total" is the match count, offset indexes
+// the matches and offset >= total is an error (-103), not an empty page.
 function onGetMany(newMap, offset, pages, gen, resp, errCode, errMsg) {
   if (gen !== STATE.loadGen) return;
   try {
     if (errCode) {
+      if (pages > 0) {
+        // 2.2.2 answers -103 for an offset past the last match instead of an empty page
+        log("reload: page", pages, "error", errCode, "- end of list");
+        finishLoad(newMap);
+        return;
+      }
       log("reload error:", errCode, errMsg);
       finishLoad(null);
       return;
@@ -314,7 +321,14 @@ function onGetMany(newMap, offset, pages, gen, resp, errCode, errMsg) {
       finishLoad(newMap);
       return;
     }
-    loadPage(newMap, offset + items.length, pages + 1, gen);
+    var next = offset + items.length;
+    // total is the match count on 2.2.2 (exact end) but the store size on 1.7.5
+    // (next can only reach it past the end of the store). Otherwise the empty page ends.
+    if (typeof resp.total === "number" && next >= resp.total) {
+      finishLoad(newMap);
+      return;
+    }
+    loadPage(newMap, next, pages + 1, gen);
   } catch (e) {
     log("reload error:", e);
     finishLoad(null);

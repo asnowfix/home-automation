@@ -29,17 +29,41 @@ var CONFIG = {
   script: "[status-listener] ",
   topicFilter: "+/events/rpc", // wildcard per remote device
   kvsPrefix: "follow/status/",
-  log: true
+  log: true,
+  // A reload whose RPC callback never came back is abandoned after this long.
+  loadStaleMs: 30000,
+
+  // Stop paging KVS.GetMany after this many pages. KVS.GetMany's "offset" indexes the
+  // whole store (measured on 1.7.5: 26 matching keys, offset 0 and 1 gave 23 items,
+  // offset 23 gave 4), so offset + items.length can re-read an entry (the map
+  // dedupes by key) but never skips one, and the empty page ends the loop. The cap
+  // is the order of the store size: it only guards a device that never returns an
+  // empty page.
+  maxPages: 40,
+
+  // First load failed (RPC error or bad response) and there is no good map yet:
+  // retry up to `retries` times, `retryMs` apart (one one-shot timer).
+  retryMs: 5000,
+  retries: 5
 };
 
 var STATE = {
-  // In-memory cache of follows loaded from KVS by loadFollowsFromKVS()
+  // In-memory cache of follows loaded from KVS by requestReload()
   // KVS keys are set externally via "myhome ctl follow shelly" command
   // Each followed device has its own KVS key: follow/status/<device-id>
   follows: {},
   
   // switchIndex => timerId for activation-only mode auto-off timers
-  offTimers: {}
+  offTimers: {},
+  // Reload state (see requestReload). follows is only ever replaced by a
+  // complete new map in one assignment.
+  loading: false,
+  loadAgain: false,
+  loadStartedAt: 0,
+  loadGen: 0,
+  haveMap: false, // a reload has succeeded at least once
+  retries: 0,
+  retryTimer: 0
 };
 
 function getFollows() {
@@ -112,20 +136,18 @@ function normalizeId(s) {
   return String(s).toLowerCase();
 }
 
-function onProcessKvsKeyResponse(k, newMap, onComplete, gresp, gerr) {
-  if (gerr) {
-    log("KVS.Get error for", k, ":", gerr);
-    onComplete();
+// Adds the follow entry of one KVS item to newMap. Never throws.
+function parseFollowEntry(newMap, k, raw) {
+  if (k.indexOf(CONFIG.kvsPrefix) !== 0) {
+    log("Skipping non-follow key:", k);
     return;
   }
-  if (!gresp || typeof gresp.value !== "string") {
-    log("KVS.Get error for", k, gerr);
-    onComplete();
+  if (typeof raw !== "string") {
+    log("Empty value for", k);
     return;
   }
-  
   try {
-    var value = JSON.parse(gresp.value);
+    var value = JSON.parse(raw);
     var switchIdStr = value && value.switch_id ? String(value.switch_id) : null;
     var followIdStr = value && value.follow_id ? String(value.follow_id) : "switch:0";
     var followMode = value && value.follow_mode ? String(value.follow_mode) : "full";
@@ -150,33 +172,137 @@ function onProcessKvsKeyResponse(k, newMap, onComplete, gresp, gerr) {
         autoOff: autoOff
       };
     } else {
-      log("Ignoring invalid follow entry:", k, gresp.value);
+      log("Ignoring invalid follow entry:", k, raw);
     }
   } catch (e) {
     log("JSON parse error for", k, e);
   }
-  onComplete();
 }
 
-function processKvsKey(k, newMap, onComplete) {
-  Shelly.call("KVS.Get", { key: k }, onProcessKvsKeyResponse.bind(null, k, newMap, onComplete));
+// Monotonic milliseconds. Date.now() can jump when SNTP syncs right after boot;
+// Shelly.getUptimeMs() does not. Whether firmware 1.7.5 / 2.2.2 have it is not
+// measured, hence the typeof check and the Date.now() fallback.
+function nowMs() {
+  if (typeof Shelly.getUptimeMs === "function") return Shelly.getUptimeMs();
+  return Date.now();
 }
 
-function onAllKeysProcessed(newMap, callback) {
-  setFollows(newMap);
-  log("Loaded follows:", newMap);
-  if (callback) callback(true);
+function onRetryTimer() {
+  STATE.retryTimer = 0;
+  try {
+    requestReload();
+  } catch (e) {
+    log("reload retry error:", e);
+  }
 }
 
-function processKeysSequentially(list, newMap, callback, index) {
-  if (index >= list.length) {
-    // All keys processed
-    onAllKeysProcessed(newMap, callback);
+// No good map yet and the load failed: try again a few times rather than wait
+// for an unrelated KVS write. An unrelated reload meanwhile also counts.
+function scheduleRetry() {
+  if (STATE.retryTimer) return;
+  if (STATE.retries >= CONFIG.retries) {
+    log("reload: giving up after", STATE.retries, "retries, no follow list loaded");
     return;
   }
-  
-  // Process one key at a time
-  processKvsKey(list[index], newMap, processKeysSequentially.bind(null, list, newMap, callback, index + 1));
+  STATE.retries++;
+  log("reload: retry", STATE.retries, "of", CONFIG.retries, "in", CONFIG.retryMs, "ms");
+  STATE.retryTimer = Timer.set(CONFIG.retryMs, false, onRetryTimer);
+}
+
+// Ends a reload. newMap is null when it failed: the old map is kept.
+function finishLoad(newMap) {
+  STATE.loading = false;
+  if (!newMap && !STATE.haveMap) scheduleRetry();
+  if (newMap) {
+    STATE.haveMap = true;
+    STATE.retries = 0;
+    setFollows(newMap);
+    log("reload:", Object.keys(newMap).length, "follows");
+  }
+  if (STATE.loadAgain) {
+    STATE.loadAgain = false;
+    requestReload();
+  }
+}
+
+// One page of KVS.GetMany. Pages are partial (1.7.5: 23 items for 26 matches).
+// 1.7.5: "total" is the size of the whole store and offset indexes the store;
+// the empty page ends the list. 2.2.2: "total" is the match count, offset indexes
+// the matches and offset >= total is an error (-103), not an empty page.
+function onGetMany(newMap, offset, pages, gen, resp, errCode, errMsg) {
+  if (gen !== STATE.loadGen) return;
+  try {
+    if (errCode) {
+      if (pages > 0) {
+        // 2.2.2 answers -103 for an offset past the last match instead of an empty page
+        log("reload: page", pages, "error", errCode, "- end of list");
+        finishLoad(newMap);
+        return;
+      }
+      log("reload error:", errCode, errMsg);
+      finishLoad(null);
+      return;
+    }
+    if (!resp || !Array.isArray(resp.items)) {
+      log("reload: unexpected KVS.GetMany response");
+      finishLoad(null);
+      return;
+    }
+    var items = resp.items;
+    if (items.length === 0) {
+      finishLoad(newMap);
+      return;
+    }
+    for (var i = 0; i < items.length; i++) {
+      parseFollowEntry(newMap, String(items[i].key), items[i].value);
+    }
+    if (pages + 1 >= CONFIG.maxPages) {
+      log("WARNING: reload stopped at", CONFIG.maxPages, "pages, list may be incomplete");
+      finishLoad(newMap);
+      return;
+    }
+    var next = offset + items.length;
+    // total is the match count on 2.2.2 (exact end) but the store size on 1.7.5
+    // (next can only reach it past the end of the store). Otherwise the empty page ends.
+    if (typeof resp.total === "number" && next >= resp.total) {
+      finishLoad(newMap);
+      return;
+    }
+    loadPage(newMap, next, pages + 1, gen);
+  } catch (e) {
+    log("reload error:", e);
+    finishLoad(null);
+  }
+}
+
+function loadPage(newMap, offset, pages, gen) {
+  Shelly.call("KVS.GetMany", { match: CONFIG.kvsPrefix + "*", offset: offset }, onGetMany.bind(null, newMap, offset, pages, gen));
+}
+
+// Reload every follow from KVS: one request (plus the empty last page), at most
+// one in flight and one more pending, whatever the number of KVS writes.
+function requestReload() {
+  var now = nowMs();
+  if (STATE.loading && now - STATE.loadStartedAt < CONFIG.loadStaleMs) {
+    STATE.loadAgain = true;
+    return;
+  }
+  STATE.loading = true;
+  STATE.loadStartedAt = now;
+  STATE.loadGen++;
+  loadPage({}, 0, 0, STATE.loadGen);
+}
+
+// Any KVS write on the device (a key we do not follow included) is announced as
+// a "sys" status delta with kvs_rev; no "kvs" event exists (#984).
+function onStatus(status) {
+  try {
+    if (status && status.component === "sys" && status.delta && "kvs_rev" in status.delta) {
+      requestReload();
+    }
+  } catch (e) {
+    log("status handler error:", e);
+  }
 }
 
 function onAutoOffTimerFired(switchIndex) {
@@ -213,44 +339,6 @@ function cancelAllTimers() {
     }
   }
 }
-
-function loadFollowsFromKVS(callback) {
-  Shelly.call("KVS.List", { prefix: CONFIG.kvsPrefix }, function (resp, err) {
-    if (err) {
-      log("KVS.List error:", err);
-      if (callback) callback(false);
-      return;
-    }
-    
-    var list = [];
-    if (resp) {
-      if (resp.keys) {
-        if (Array.isArray(resp.keys)) {
-          list = resp.keys;
-        } else if (typeof resp.keys === "object") {
-          for (var k in resp.keys) if (resp.keys.hasOwnProperty(k)) list.push(k);
-        }
-      } else if (resp.items && resp.items.length) {
-        for (var i = 0; i < resp.items.length; i++) {
-          var it = resp.items[i];
-          if (it && it.key) list.push(it.key);
-        }
-      }
-    }
-
-    var newMap = {};
-    if (!list || !list.length) {
-      setFollows(newMap);
-      log("No followed devices.");
-      if (callback) callback(true);
-      return;
-    }
-
-    // Process keys sequentially to avoid "too many calls in progress"
-    processKeysSequentially(list, newMap, callback, 0);
-  });
-}
-
 
 function handleStatusEvent(topic, message) {
   var msg = null;
@@ -444,17 +532,10 @@ function subscribeMqtt() {
   log("Subscribed to", topic);
 }
 
-function subscribeKvsEvents() {
+function subscribeEvent() {
   Shelly.addEventHandler(function (eventData) {
     try {
-      if (eventData && eventData.info && eventData.info.event === "kvs") {
-        var kvsEvent = eventData.info;
-        // Check if the KVS change affects our prefix
-        if (kvsEvent.key && kvsEvent.key.indexOf(CONFIG.kvsPrefix) === 0) {
-          log("KVS change detected for key:", kvsEvent.key, "action:", kvsEvent.action);
-          loadFollowsFromKVS();
-        }
-      } else if (eventData && eventData.info && eventData.info.event === "remote-input-event") {
+      if (eventData && eventData.info && eventData.info.event === "remote-input-event") {
         log("Remote input event detected (cancelAllTimers)");
         cancelAllTimers();
       } else if (eventData && eventData.info && eventData.info.component && eventData.info.component.indexOf("input:") === 0) {
@@ -467,17 +548,12 @@ function subscribeKvsEvents() {
       log("Error handling event:", e);
     }
   });
-  log("Subscribed to KVS change events");
 }
 
-// Init
+// Init. The status handler is registered before the first reload, so a KVS
+// write cannot fall between the reload's read and the registration.
 log("Script starting...");
-loadFollowsFromKVS(function(success) {
-  if (success) {
-    log("Script initialization complete");
-  } else {
-    log("Script initialization failed");
-  }
-});
+Shelly.addStatusHandler(onStatus);
+requestReload();
 subscribeMqtt();
-subscribeKvsEvents();
+subscribeEvent();

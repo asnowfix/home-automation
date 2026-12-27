@@ -25,7 +25,9 @@
 | switch:0 (`pump-max`) | Full-speed relay |
 | sys button | Toggles on/off |
 
-**Both switches are configured with `in_mode: detached`** so physical inputs never override MQTT/RPC commands. All protection is handled in software.
+The name `pump-max` is intentional: the Pro1 has a single toggle, and its on state is the pump's maximum speed. A Pro3 drives the same pump as off plus three speeds, wired to three switches of which at most one is on at a time. Do not rename the Pro1 switch.
+
+**Every pump output switch is configured with `in_mode: detached` and `initial_state: off`** (the firmware rejects `detached` combined with `match_input`, #938) so physical inputs never override MQTT/RPC commands. All protection is handled in software.
 
 ---
 

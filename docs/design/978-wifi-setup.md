@@ -1,7 +1,8 @@
 # Wi-Fi selection during device setup (#978)
 
-> Status: design, not implemented. Last updated 2026-12-19.
-> Parent epic: #694. Related: #336 (devices behind a Shelly AP), #707 (connected-AP metric),
+> Status: design, not implemented. Last updated 2026-12-27 after the owner's review of PR #979.
+> Parent epic: #694. Related: #252 (names instead of IPs), #336 (devices behind a Shelly AP),
+> #707 (connected-AP metric),
 > #964 and #974 (channel choice and reboot during setup).
 
 This repository is public. This document names no network, BSSID, MAC address, access-point make
@@ -24,7 +25,21 @@ access points themselves (#694 phase 4).
 
 The owner's decisions of 2026-12-19, listed in #978, are inputs here and are not reopened.
 Section 10 lists the places where the code or the firmware documentation forces a detail the
-decisions did not cover.
+decisions did not cover. Section 12 records the decisions of the PR review.
+
+### Summary
+
+- The daemon scans through the device, plans, and writes. `ctl` sends labels, never passwords.
+- A Wi-Fi password is written only over HTTP, to a device that is on a main AP and that the daemon
+  can dial directly.
+- A device behind a Shelly AP is NAT'd. The code has no way to reach it over HTTP today: no mapped
+  port, no trampoline. Such a device gets no password. It is assigned to its Shelly AP while it is
+  still on a main AP, and afterwards the daemon sends it only commands that carry no secret, over
+  MQTT.
+- The database stores device names, never IP addresses. Addresses live in a memory cache. This is
+  phase 0, because the other phases depend on it.
+- Nothing relies on firmware behaviour that is neither documented nor measured. Section 9 lists the
+  experiments, which run on spare devices only.
 
 ## 2. Evidence grades
 
@@ -40,6 +55,7 @@ Every firmware statement below carries one of these tags:
 Sources:
 
 - WiFi component: <https://shelly-api-docs.shelly.cloud/gen2/ComponentsAndServices/WiFi/> (read 2026-12-19)
+- HTTP component: <https://shelly-api-docs.shelly.cloud/gen2/ComponentsAndServices/HTTP> (read 2026-12-27)
 - Gen2 changelog: <https://shelly-api-docs.shelly.cloud/gen2/changelog/> (read 2026-12-19; the
   last ~64k characters, older entries, were not read)
 - Range extender (KB): <https://allterco.freshdesk.com/en/support/solutions/articles/103000222505-range-extender-functionality>
@@ -65,7 +81,9 @@ Sources:
 | `WiFi.GetStatus` | DOC | `sta_ip`, `status` (`disconnected`, `connecting`, `connected`, `got ip`), `ssid`, `bssid` (since 1.7.0), `rssi`, `channel` (since 2.0.0), `ap_client_count` (only with AP and range extender enabled). |
 | Wi-Fi events | DOC | `sta_connecting`, `sta_connected`, `sta_ip_acquired`, `sta_connect_fail`, `sta_disconnected`. Whether they reach MQTT is not established (`research-community.md`, open question 7). |
 | Range extender | DOC | Only on non-battery devices. Gives Shelly clients internet access through NAT. "advisable to enable range extender functionality only when the AP is secured." |
-| Reaching a client through NAT | DOC + FIELD | `WiFi.ListAPClients` returns per client `mac`, `ip`, `ip_static`, `mport`, `since`. `mport` is "the port used by NAT. It maps to port 80 of the client." Two community reports reach a client at `<parent ip>:<mport>` ([1](https://community.home-assistant.io/t/shelly-device-connection-via-shelly-ap/803317), [2](https://community.home-assistant.io/t/shelly-gen2-range-extender-support/519860)). Not tried here: experiment E4. |
+| Reaching a client through NAT | DOC + FIELD | `WiFi.ListAPClients` returns per client `mac`, `ip`, `ip_static`, `mport`, `since`. `mport` is "the port used by NAT. It maps to port 80 of the client." Two community reports reach a client at `<parent ip>:<mport>` ([1](https://community.home-assistant.io/t/shelly-device-connection-via-shelly-ap/803317), [2](https://community.home-assistant.io/t/shelly-gen2-range-extender-support/519860)). Not tried here, so unverified for this design: experiment E4. |
+| Trampoline through the parent | DOC in part | `HTTP.GET`, `HTTP.POST` and `HTTP.Request` make a device send an HTTP request. "The total request length, including the URL with any GET arguments, headers and body, is limited to 8192 bytes." The docs do not say whether a parent can call a client of its own AP. Unverified: experiment E4. |
+| Changing `enable` without sending `ssid` and `pass` | UNVERIFIED | `pass` is required "if you provide `ssid`". That a config with only `enable` is accepted, and keeps the stored password, is an inference. Experiment E7. |
 | Client subnet | FIELD | Clients sit on `192.168.33.x` ([3](https://community.home-assistant.io/t/shelly-range-extender-does-it-work-for-other-devices/783328)); the docs only use `192.168.33.1` in examples. |
 | Clients per Shelly AP | KB | "up to 5 devices per each device (GEN1 + GEN2)". Not in the API reference. Not measured. |
 | Chained extenders | DOC (changelog 2.0.0) | "Range Extender: Fix chained setups" and "Fix unavailable AP on devices connected via Range Extender". Chains exist; the one-hop decision is stricter than the firmware. Firmware older than 2.0.0 had range-extender bugs: require 2.0.0 or later on both ends. |
@@ -76,7 +94,8 @@ Shelly's KB calls -80 to -90 dBm "critical". The owner's threshold of -75 dBm si
 
 ## 4. What the code does today
 
-Desk reading of `main` at f73f9f69.
+Desk reading of `main` at f73f9f69. Of the files cited here, only `myhome/daemon/run.go` has changed on
+`main` since (checked 2026-12-27).
 
 ### 4.1 Setup and Wi-Fi writes
 
@@ -88,6 +107,9 @@ Desk reading of `main` at f73f9f69.
   logic for the daemon's `device.setup` RPC (`myhome/devices/impl/manager.go:229-247`).
   `DeviceSetupParams` (`internal/myhome/device.go:310-318`) carries the Wi-Fi passwords **as RPC
   parameters over the MQTT broker**, in clear, to any subscriber of `myhome/rpc`.
+- `SetupDeviceWithWifi` then writes the config over whatever channel `selectChannel` returns
+  (`setup.go:63`, `setup.go:123`). For a device known only by its id that is MQTT, so the password
+  crosses the broker a second time, on the device's own RPC topic.
 - `myhome/ctl/shelly/wifi/config.go:90-100` puts one `--password` on `sta`, `sta1` and `ap` (#694).
 - `SetupDevice` (`setup.go:170-349`) order: system config, firmware updates (`setup.go:239`),
   Matter, MQTT broker (`setup.go:257-272`), reboot if required (`setup.go:274`), `watchdog.js`,
@@ -106,31 +128,35 @@ Desk reading of `main` at f73f9f69.
 - `ReconcileConfig` (`setup.go:484-529`) never touches Wi-Fi. The reconcile loop skips a device
   with no known host (`manager.go:810-813`).
 
-### 4.3 Defects in `pkg/shelly/wifi` that block this design
+### 4.3 Defects that block this design
 
-[DESK], each to confirm with a unit test against the documented JSON:
+[DESK], each to confirm with a unit test, against the documented JSON where it applies:
 
 1. `wifi.Status` (`pkg/shelly/wifi/types.go:6-10`) decodes `ip` and `strength`. The firmware sends
    `sta_ip` and `rssi`, plus `status`, `bssid`, `channel` and `ap_client_count`, which are not
-   decoded. So `status.Wifi.IP` is always empty, `Device.Refresh` never learns a host from Wi-Fi
-   status (`pkg/shelly/device.go:255-257`), and the daemon has no signal strength for any device.
-2. `Device.Ip()` (`pkg/shelly/device.go:338-347`) overwrites `Host_` with `ParseIP(status.Wifi.IP)`,
-   which is `nil` because of defect 1, so calling it clears a known host.
+   decoded. So `status.Wifi.IP` is always empty and the daemon has no signal strength for any
+   device.
+2. `Device.Ip()` (`pkg/shelly/device.go:337-346`) is a getter that writes: it overwrites `Host_`
+   with `ParseIP(status.Wifi.IP)`, which is `nil` because of defect 1. `Device.String()` calls it
+   (`device.go:601-608`), so formatting a Wi-Fi device into a log line can clear its known address.
 3. `STA` (`types.go:38-46`) uses JSON `gateway` where the firmware uses `gw`, and lacks `ipv4mode`
    and `nameserver`.
 4. `Enable bool` with `omitempty` (`types.go:30`, `types.go:39`) and `RangeExtender.Enable`
    (`types.go:25`) drop `false` when encoding. Setup cannot disable `sta1`, the AP or the range
-   extender.
+   extender. `SSID` has no `omitempty` (`types.go:31`, `types.go:40`), so a config that changes only
+   `enable` would also send an empty name.
 5. `APClient.MPort` is commented "mDNS port" (`types.go:97`). The docs say it is the NAT port
    mapped to the client's port 80.
-6. `Device.Host_` is a `net.IP` (`pkg/shelly/device.go:137`) and `UpdateHost` rejects
-   `host:port` (`device.go:315-327`). The HTTP channel itself already accepts `host:port`
-   (`pkg/shelly/shttp/channel.go:30-38`). Reaching a client at `<parent>:<mport>` needs the device
-   to hold a port.
-7. Fixing defect 1 changes behaviour fleet-wide: the daemon would then learn `sta_ip`, and for a
-   device behind a Shelly AP that is a `192.168.33.x` address it cannot dial. `IsHttpReady()` is
-   only `Host() != ""` (`device.go:425-427`, with a FIXME asking for exactly this subnet check).
-   The fix must ignore an address outside the daemon's own subnets.
+6. The in-memory device holds an IP where it should hold a name (section 4.5).
+7. Passwords reach the logs. The HTTP channel logs the whole request body at info level
+   (`pkg/shelly/shttp/channel.go:196`), the RPC client logs its parameters
+   (`internal/myhome/client.go:194`), the RPC server logs the raw message
+   (`internal/myhome/server.go:57`), and the MQTT client logs each published payload
+   (`myhome/mqtt/client.go:673`). When a device is unreachable, the parameters are logged at
+   **error** level (`pkg/shelly/registrar.go:37`), which is on by default.
+8. The SFR router never forgets an old address: `refresh` deletes from its `ips` and `names` maps
+   with the MAC as key (`internal/myhome/sfr/router.go:98-100`), which matches nothing in either.
+   Lookup by MAC is not affected. Lookup by name can return a machine that has left.
 
 ### 4.4 Secrets and configuration
 
@@ -142,14 +168,43 @@ Desk reading of `main` at f73f9f69.
 Consequence: **if the passwords live in the daemon's secrets file, the daemon must perform every
 Wi-Fi write that needs one.** The CLI sends labels, never passwords.
 
-### 4.5 Device resolution
+### 4.5 Device addressing
 
-- `model.Router` (`internal/myhome/model/router.go:23-34`) must only return directly dialable
-  addresses; relaying is #336.
-- The SFR router resolves by MAC from the box's table (`internal/myhome/sfr/router.go:123`). A client
-  behind a Shelly AP is not in that table; the parent is. mDNS (`pkg/shelly/mdns.go`) does not cross
-  the NAT. So a client behind a Shelly AP has no host and is reached over MQTT only, once it is on
-  the broker.
+**In the database.** #252 asked for names instead of IPs. PR #340 implemented most of it and was
+merged on 2026-07-13; the issue is still open. What exists:
+
+- `devices.host` is a `TEXT` column, mapped to `DeviceSummary.Host_ string`
+  (`internal/myhome/device.go:30`).
+- Each daemon start rewrites a literal IP in that column to `<id>.local`
+  (`migrateHostsToHostnames`, `myhome/storage/db.go:147`).
+- Discovery and refresh deliberately do not copy an address into it (`internal/myhome/device.go`,
+  comments on `NewDeviceFromImpl`, `Refresh` and `WithZeroConfEntry`).
+- The daemon installs a resolver (`myhome/devices/impl/manager.go:311-316`): the SFR box's table by
+  MAC, then mDNS by device id.
+
+What is left:
+
+| Gap | Where |
+|---|---|
+| The in-memory device holds a `net.IP`, not a name. | `pkg/shelly/device.go:137` |
+| A stored name is dropped: `UpdateHost` ignores anything that is not an IP. | `device.go:315-327`, called from `NewDeviceFromSummary` (`device.go:701`) |
+| No code stores a name for a newly found device, so `host` stays empty. `WithHost` has no caller. | `internal/myhome/device.go:167` |
+| `device.update` stores the host it is given. `db import` uses it, so an old dump can put an IP back until the next restart. | `manager.go:1006-1020`, `internal/myhome/dbdump.go:208`, `myhome/ctl/db/pull.go:120` |
+| `ctl` installs no resolver, and turns a `.local` name into an IP at once. | `internal/myhome/client.go:87-104` |
+
+**Behind a Shelly AP.** The code supports neither way of reaching such a device over HTTP:
+
+- **Trampoline: not supported.** `HTTP.GET` and `HTTP.POST` are registered as RPC methods
+  (`pkg/shelly/shttp/ops.go:21-37`) but no Go code calls them on a device. `model.Host` has
+  no `Via()` (`internal/myhome/model/router.go:15-21`), and the channels are default, HTTP, MQTT and UDP
+  (`pkg/shelly/types/types.go:86-92`), with no relay. #336 is open and none of it is built.
+- **Mapped port: not supported.** `mport` is decoded (`pkg/shelly/wifi/types.go:97`) and printed by
+  `ctl shelly wifi list-clients`. Nothing dials it. `formatHost` would accept `host:port`
+  (`pkg/shelly/shttp/channel.go:30-38`), but a `net.IP` cannot hold a port.
+
+The client is not expected in the SFR box's table, where only its parent has a lease, and mDNS is
+link-local and does not cross the NAT. So the daemon has no address for it and uses MQTT, once the
+device is on the broker.
 
 ## 5. Data model
 
@@ -204,13 +259,51 @@ pattern used for `room_id` (`db.go:111-128`):
 | `wifi_ap` | `INTEGER DEFAULT 0` | 1 when the owner has made this device a Shelly AP. |
 | `wifi_ap_ssid` | `TEXT DEFAULT ''` | The AP's network name, as read back from `WiFi.GetConfig` after enabling. |
 
-No password. The name is re-read on each check (section 7) because firmware can change it
+No password. The name is re-read on each check (section 8.9) because firmware can change it
 (changelog 2.2.1).
 
-### 5.4 Nothing else is stored
+### 5.4 Names in the database, addresses in a cache
 
-Scan results and plans are not persisted, apart from the before-state backup files
-(section 6.4). Which AP a device is on over time is #707's job.
+**Stored** in `devices.host`: a name, never an IP. No schema change is needed.
+
+- The mDNS host name (`entry.HostName` without its final dot, normally `<id>.local`) as soon as the
+  device is seen by mDNS.
+- Otherwise the name in the main router's record for the device's MAC, if no other device has that
+  name. The cache treats two devices with the same `host` as one device
+  (`myhome/devices/cache.go:110`), so a duplicate name must not be stored.
+- `SetDevice` refuses to store a literal IP and writes `<id>.local` instead. That covers
+  `device.update` and `db import`. `db export` then contains names only.
+
+**Cached**, in memory only and never exported: the address, its source (router, mDNS, status), and
+the time it was learned. `Device.Host_ net.IP` is replaced by a name and a separate address entry.
+The entry has an optional port, unused until phase 8. A failed dial drops the entry and resolves
+again, as `shttp` does today (`channel.go:75-83`).
+
+**Resolution**, by where the device is:
+
+| Device | How the daemon finds it |
+|---|---|
+| On a main AP | Router table by MAC, then the stored name (`.local` through mDNS, a bare name through the router), then `<id>` through mDNS. |
+| Behind a Shelly AP | No lookup. The last pushed `wifi.ssid` is the `wifi_ap_ssid` of a marked device, so the daemon goes straight to MQTT and does not wait for an mDNS timeout. The stored name is kept: it is valid again when the device returns to a main AP. |
+| No status yet | As on a main AP. |
+
+**The status fix feeds only the cache.** Once defect 1 is fixed, `sta_ip` may fill the address entry.
+`rssi`, `ssid`, `bssid` and `ap_client_count` stay in the in-memory status. None of them is written
+to the `devices` table.
+
+**Off-subnet guard.** Without a guard, a client behind a Shelly AP would report a `192.168.33.x`
+address, `IsHttpReady()` would accept it because it only tests for a non-empty host
+(`pkg/shelly/device.go:425-426`, with a FIXME asking for this check), and each HTTP call would have
+to fail first. The cache therefore accepts a status address only if it is in one of the daemon's
+own subnets. `pkg/shelly` must not import the application, so the check is injected next to
+`SetHostResolver`. `IsSameNetwork` (`internal/myhome/net/mynet.go:50`) is a starting point, but it
+assumes the class-based default mask and should read the interface's mask instead. With no check
+installed, status addresses are ignored. An address the user typed is not checked.
+
+### 5.5 Nothing else is stored
+
+Scan results and plans are not persisted, apart from the before-state backup files (section 7.1),
+from which `sta_ip` is removed. Which AP a device is on over time is #707's job.
 
 ## 6. Selection
 
@@ -250,7 +343,7 @@ flowchart TD
   B -->|yes| B1[sta = the main AP<br/>sta1 = best Shelly AP]
   B -->|no| B2[sta = the main AP<br/>sta1 = best other main AP, even weak]
   Q -->|0| C{A qualifying Shelly AP?}
-  C -->|yes| C1[sta = best Shelly AP<br/>sta1 = see open point O1]
+  C -->|yes| C1[sta = best Shelly AP<br/>sta1 = strongest main AP, even weak]
   C -->|no| N[Change nothing, report]
   A --> R[roam.rssi_thr = weaker of sta, sta1 minus margin<br/>clamped to -90..-70]
   B1 --> R
@@ -260,8 +353,10 @@ flowchart TD
 
 Details the decisions leave open, settled here:
 
-- **"Best other main AP, even weak"**: the strongest by median, which may be -100 (not seen).
-  `sta1` can name a network the device cannot currently see: the write is allowed.
+- **"Even weak"**: the strongest main AP by median, which may be -100 (not seen). The plan may name
+  a network the scans did not see.
+- **A Shelly AP never uses another Shelly AP.** For a device with `wifi_ap = 1`, only main APs are
+  candidates, for both `sta` and `sta1`. Otherwise its fallback would create a second hop.
 - **Roaming threshold**: computed from the chosen networks that the scans saw (median above
   -100). If only `sta` was seen, use `sta` minus the margin. Example: `sta` -55, `sta1` -72:
   -77. `sta` -60, `sta1` not seen: -65, clamped to -70.
@@ -282,22 +377,30 @@ heap. E3 still measures `ram_free` around scans on the smallest target, as #978 
 
 ### 7.1 Rules
 
-- **Passwords travel only over HTTP from the daemon to the device**, never over MQTT. A
-  `WiFi.SetConfig` on the broker would hand the password to every subscriber. A device with no
-  HTTP path (no address, no `mport`) is reported, not written.
+- **Passwords go only over HTTP, and only to a directly reachable device.** Directly reachable means
+  that the device's current network is a configured main AP and that the daemon has just read
+  `Shelly.GetDeviceInfo` from its address and found the expected device id. The id check matters
+  because a cached address may by now belong to another machine.
+- **No fallback to MQTT for a password.** On the broker every subscriber could read it. The write
+  names the HTTP channel explicitly and fails if HTTP is not available. `Device.Channel` already
+  behaves that way for an explicit HTTP request (`pkg/shelly/device.go:463-482`).
+- **Commands without a password may use MQTT**: status, config reads, scans, and a config change that
+  carries no `pass`, such as disabling the device's AP.
 - **One working network stays configured until the new one is confirmed.** The network the device
-  is on now (`C`, read from `WiFi.GetStatus.ssid`) is kept as `sta1` until the device is confirmed
-  on the planned primary `P`.
-- **Precondition**: `C` must be a network whose password the daemon holds (a main AP or a Shelly
-  AP). Otherwise the daemon cannot rebuild it after a failure, so it refuses and reports.
+  is on now (`C`, from `WiFi.GetStatus.ssid`) is kept as `sta1` until the device is confirmed on the
+  planned primary `P`.
+- **Precondition**: `C` is a main AP whose password the daemon holds. Otherwise the daemon could not
+  rebuild the configuration after a failure, so it refuses and reports. A device whose `C` is a
+  Shelly AP is handled in section 8.3.
 - **Before-state first**: `WiFi.GetConfig`, `WiFi.GetStatus` and `Shelly.GetDeviceInfo` are saved
   to `/var/lib/myhome/wifi-backup/<device-id>-<unix-ts>.json` (mode 0600) before any write. The
-  config contains no passwords, since the firmware does not return them.
-- The device is reached for verification by whatever path works after the reconnect: HTTP at its
-  re-resolved address, or MQTT. The read (`WiFi.GetStatus`) carries no secret, so MQTT is
-  acceptable for it.
+  firmware does not return passwords, so the file holds none.
+- Verification after the reconnect uses whichever path answers, HTTP or MQTT, because
+  `WiFi.GetStatus` carries no secret.
 
 ### 7.2 Sequence
+
+`P` is the planned primary and `B` the planned backup.
 
 ```mermaid
 sequenceDiagram
@@ -305,33 +408,49 @@ sequenceDiagram
   participant D as daemon
   participant Dev as device
   CLI->>D: wifi.plan(device)
-  D->>Dev: WiFi.GetStatus, WiFi.GetConfig, 3x WiFi.Scan (HTTP)
-  D-->>CLI: plan (labels, medians, roam), no secrets
-  CLI->>D: wifi.apply(device, plan hash)
-  D->>D: save before-state
-  D->>Dev: Stage 1 WiFi.SetConfig sta=P, sta1=C (or B if C=P), roam
+  D->>Dev: WiFi.GetStatus, WiFi.GetConfig, 3x WiFi.Scan
+  D-->>CLI: plan id, labels, medians, roam, no secrets
+  CLI->>D: wifi.apply(device, plan id)
+  D->>D: check direct reachability, save before-state
+  opt P is a Shelly AP and C differs from B
+    D->>Dev: Stage 0 (HTTP) sta=B, sta1=C, then confirm on B
+    Note over D: B becomes the current network C
+  end
+  D->>Dev: Stage 1 (HTTP) sta=P, sta1=C (or B if C=P), roam
   Note over Dev: reconnects about 1 s later
   D->>Dev: poll WiFi.GetStatus until confirm_timeout
-  alt on P, got ip, rssi at or above min_rssi - 5
-    D->>Dev: Stage 2 (only if C differs from P and B) sta1=B
-    D->>Dev: verify still on P
-    D->>Dev: Stage 3 AP handling (section 8.8)
+  alt on P and confirmed
+    opt C differs from P and B
+      D->>Dev: Stage 2 (HTTP) sta1=B, then confirm still on P
+    end
+    D->>Dev: Stage 3 AP handling, no password (section 8.8)
     D-->>CLI: applied
   else on C (P failed)
-    D->>Dev: rollback sta=C, sta1=before-state sta1 if known else disabled
+    D->>Dev: rollback (HTTP) sta=C, sta1=before-state sta1 if known else disabled
     D-->>CLI: rolled back, reason
   else unreachable after strand_timeout
     D-->>CLI: STRANDED, recovery steps
   end
 ```
 
-`wifi.apply` carries a hash of the plan the owner confirmed. The daemon recomputes the plan from a
-fresh scan and refuses if the hash differs, so what is written is what was shown.
+**When `P` is a Shelly AP**, the device leaves the daemon's direct reach at stage 1, so every password
+must be written before that. Stage 0 exists for this: it moves the device to the planned backup `B`,
+a main AP, while HTTP still works. Stage 1 then writes the final pair, and stage 2 is never needed.
+If the device does not hold `B`, it falls back to `C`, and the daemon keeps `C` as the backup and
+says so. Verification and stage 3 go over MQTT. This needs the device on the broker, so core setup
+runs first. If `P` fails, the device falls back to a main AP and the rollback is an ordinary HTTP
+write.
+
+The daemon keeps the plan in memory for 10 minutes under the id it returned. `wifi.apply` writes
+exactly that plan. It refuses if the plan has expired, or if the device's network or Wi-Fi
+configuration has changed since. It does not scan again, because a 1 dB change would give a
+different threshold from the one shown.
 
 ### 7.3 Confirmation
 
-Confirmed means: `status` is `got ip`, `ssid` is the planned primary's, and the signal is no more
-than 5 dB under `min_rssi` (the reading moves). The device must still be there after a 60 s
+Confirmed means: `status` is `got ip`, `ssid` is that of the network being confirmed, and the signal
+is no more than 5 dB under `min_rssi` (the reading moves). Stage 0 skips the signal test, because `B`
+may be weak. The device must still be there after a 60 s
 stability window. `confirm_timeout` (default 90 s) is a placeholder until E2 measures how long a
 reconnect and a fallback take.
 
@@ -350,8 +469,8 @@ Not documented beyond "trigger the access point roaming" and "scan for better ac
 (section 3). The one repository observation (a return from fallback to primary after ~8 h without
 a reboot) has no known mechanism. **Experiment E1** settles it. Until E1 reports:
 
-- the design writes `roam.rssi_thr` and `roam.interval` as decided, because the values are harmless
-  whatever roaming does;
+- the design writes `roam.rssi_thr` and `roam.interval` as decided. The threshold stays within 10 dB
+  of the firmware default of -80, and the interval is the default;
 - nothing relies on roaming to bring a device back to `sta`. The check command (section 8.9)
   reports any device sitting on its `sta1`, using the status the daemon receives (after defect 1
   is fixed) and #707's connected-AP events.
@@ -367,24 +486,50 @@ Section 7.
 
 ### 8.3 Behind a Shelly AP, the device is NAT'd
 
-| Function | Today, for a client behind a Shelly AP | Needed |
-|---|---|---|
-| Setup over HTTP | No host (section 4.5); MQTT only, and only once the device is on the broker. A new client is on no broker. | Reach it at `<parent ip>:<mport>` from the parent's `WiFi.ListAPClients`, matched by MAC (E4). |
-| Wi-Fi writes (passwords) | Not possible without HTTP (rule 7.1). | Same `mport` path. |
-| Reboot wait (`setup.go:427-471`) | Works over MQTT. Over `mport`, the mapping may change after the client reconnects. | Re-read `ListAPClients` after the reboot (E4 measures stability). |
-| Firmware update | Documented: the extender gives internet access. | Nothing. |
-| MQTT | Works if the broker address is an IP (section 4.1). | Keep writing an IP. |
-| Script UDP debug | Outbound UDP through NAT should work. | E4 checks. |
-| Daemon resolution | mDNS and the SFR table miss the client. | `mport` resolution on demand. |
-| Reconcile loop | Skipped: no host (`manager.go:810`). | Accept as a degraded mode, or use `mport`. |
-| Defect 7 | After fixing defect 1, a `192.168.33.x` host would make HTTP time out on every call. | Ignore off-subnet addresses. |
+Neither HTTP path exists in the code (section 4.5). The options:
 
-How much of #336 is needed: **only the `mport` path, resolved on demand** (at setup, at `wifi
-check`, on a `ctl` command), by calling `WiFi.ListAPClients` on marked Shelly APs. That is an
-explicit user action, not polling (Rule 3). The `HTTP.GET` relay and the polling `Router` that #336
-proposes are not needed for setup. This needs defect 6 fixed (a device holds `host:port`) and E4
-to pass. If E4 fails, Shelly AP fallback is limited to clients already on the broker, and Wi-Fi
-writes to them are impossible under rule 7.1: phase 7 would then stop at reporting.
+| Option | How | To build | Password exposure | Firmware support |
+|---|---|---|---|---|
+| A. Mapped port | Daemon calls `http://<parent>:<mport>/rpc/...` | Address with a port; lookup of the client's MAC in the parent's `WiFi.ListAPClients`; refresh after a reconnect | HTTP on the home LAN, as for a direct write | `mport` documented; the path is unverified (E4) |
+| B. Trampoline | Daemon asks the parent to run `HTTP.POST` to the client | #336: `Via()`, a relay channel, wrapping and unwrapping of requests and responses, the 8192-byte request limit | Depends on how the daemon talks to the parent, see below | `HTTP.POST` documented; calling a client of the parent's own AP is unverified (E4) |
+| C. Neither | Assign the device while it is on a main AP, then use MQTT for commands without a password | Stage 0 (section 7.2) | None: no password is sent to a NAT'd device | Fallback to `sta1` is documented |
+
+**Exposure through the trampoline.** #336 suggests sending the relay command to the parent
+"over the gateway's own already-working channel, e.g. MQTT". The command contains the client's request, so the client's
+Wi-Fi password would be readable by every broker subscriber. That breaks the rule in section 7.1. The
+parent is itself on a main AP, so the daemon could send it the same command over HTTP and keep the
+password off the broker. A trampoline used for passwords would have to require HTTP on that first leg
+and have no fallback to MQTT.
+
+**Recommendation: option C.** The daemon never writes a password to a device behind a Shelly AP. No
+feature in phases 0 to 7 needs option A or B. Option A is phase 8: optional, and only if E4 shows
+that it works. It could then lift the restriction, since the write is HTTP all the way. Option B
+stays in #336, to be built only if A fails and the need remains.
+
+**What setup does meanwhile**, for a device already behind a Shelly AP:
+
+- **On the broker**: core setup runs over MQTT, as today. The Wi-Fi step scans and prints the plan,
+  writes nothing, and says why: "behind a Shelly AP: Wi-Fi not changed". Setup still succeeds.
+- **Not on the broker**: the daemon and `ctl` cannot reach it. The user joins the device to a main AP
+  with the Shelly app or its web page, then runs `setup`.
+
+**Bringing a device back.** To change its Wi-Fi, the device must return to a main AP. The user can do
+that by hand. The daemon might do it without a password, by disabling over MQTT the slot that names
+the Shelly AP, so that the device moves to its other slot, a main AP. This "recall" is unverified
+(E7). It can strand the device if that main AP is out of reach, so it runs only from
+`wifi check --apply`, after a confirmation, and only if a scan has just seen that main AP. Until E7
+passes, `wifi check` only reports.
+
+Other functions, for a client behind a Shelly AP:
+
+| Function | Behaviour |
+|---|---|
+| Reboot wait (`setup.go:427-471`) | Works over MQTT once the device is on the broker. |
+| Firmware update | The extender gives internet access [DOC]. E4 checks `Shelly.CheckForUpdate`. |
+| MQTT | The client opens the connection, so NAT is no obstacle. The broker address must be an IP (section 4.1). |
+| Script UDP debug | Outbound UDP through NAT should work. E4 checks. |
+| Reconcile loop | Skipped: no address (`manager.go:810`). Accepted as a degraded mode. |
+| Device web page through the daemon's proxy | Not available until phase 8. |
 
 ### 8.4 Losing a parent
 
@@ -400,6 +545,8 @@ writes to them are impossible under rule 7.1: phase 7 would then stop at reporti
 - One hop: the planner only accepts a parent whose last pushed `wifi.ssid` is a main AP. A parent
   that itself fell back to a Shelly AP stops being a candidate. Existing clients are not moved
   automatically. The check command reports them.
+- If a client's parent is gone for good and its main AP backup is out of reach, the daemon cannot
+  help: recovery is by hand (section 7.4).
 
 ### 8.5 Daemon auto-setup
 
@@ -421,7 +568,8 @@ network. `wifi check` lists the device under "no qualifying network".
 - Noise: median of 3, with absence counted as -100.
 - Firmware limits: at most 20 results, hidden networks and anything at or below about -85 dBm
   filtered (changelog 1.5.0). If the main APs are hidden networks, scanning cannot see them: the
-  planner then treats them as not seen (open point O4).
+  planner then treats them as not seen. The design assumes both broadcast their name (O4, checked by
+  E0).
 - Disturbance and cost: E3, on the smallest target. Scans are done one device at a time, never on
   several devices at once.
 
@@ -431,8 +579,9 @@ A factory device broadcasts an open AP [DOC example: `"is_open": true, "enable":
 AP on a device on the house network is an unauthenticated way in. A secured one on every device
 adds beacons on the house channel. Setup's stage 3 therefore **disables the AP and the range
 extender** on a device with `wifi_ap = 0`, after the Wi-Fi is confirmed (needs defect 4 fixed).
-The cost: a device stranded later can only be recovered by a factory reset. The alternative is in
-open point O2.
+The owner accepted the cost (O2): a device stranded later can only be recovered by a factory reset.
+The command carries no password, so it may go over MQTT to a device that has just moved behind a
+Shelly AP.
 
 `--ap-passwd` disappears. A device becomes a Shelly AP only through `ctl shelly wifi ap enable
 <device>` (section 8.9).
@@ -444,8 +593,8 @@ open point O2.
   The Wi-Fi flags go away. With no daemon, the Wi-Fi step is skipped with a message.
 - `ctl shelly wifi check [<pattern>]`: for each matched device, one at a time, prints current
   `sta`/`sta1`/roaming by label, the connected network, the medians, the plan and the differences
-  ("on backup", "primary drift", "roaming drift", "AP open", "behind a Shelly AP that is no longer
-  on a main AP"). With `--apply`, asks for confirmation for each device before `wifi.apply`.
+  ("on backup", "primary drift", "roaming drift", "AP open", "behind a Shelly AP", "behind a Shelly
+  AP that is no longer on a main AP"). With `--apply`, asks for confirmation for each device before `wifi.apply`.
   Without it, writes nothing. The pool and the `shelly_ap_excluded` devices get an extra
   confirmation line.
 - `ctl shelly wifi ap enable|disable <device>`: checks the device is Gen2+, has a
@@ -457,26 +606,31 @@ open point O2.
   goes through `wifi.apply`.
 
 CLI output and logs show labels. SSIDs appear only at debug level, BSSIDs never above debug.
-Passwords never appear: the plan and outcome types hold labels, and the Wi-Fi config type gets a
-log-safe formatter with a test.
+Passwords never appear: the plan and outcome types hold labels. The transport logs of defect 7 must
+stop printing request bodies and parameters, since a safe formatter on the config type does not help
+once the request is encoded.
 
 ### 8.10 New devices still on their factory AP (later)
 
 The decided starting state is a device already on the home Wi-Fi (owner's app or web UI, as
-today). A device still on its factory AP needs a machine joined to that AP, which cannot reach the
-daemon holding the passwords. This stays out of the phases below (open point O3).
+today). A device still on its factory AP needs a machine joined to that AP, which normally cannot
+reach the daemon holding the passwords. The owner decided to keep that manual first step (O3).
 
 ## 9. Experiments
 
-None of these has been run. Network configuration is **not** a standing authorization
-(`.claude/skills/shelly/references/field-discipline.md`, "Not authorized"): the owner must name the
-test devices and hours before any of them runs. Results go into this document and #978 as they are
-obtained.
+None of these has been run. The owner approved them **in principle, on spare devices only, never on
+the pool pump or the gate devices** (O5). Before any run, the owner must still name the test device
+and the hours: network configuration is not a standing authorization
+(`.claude/skills/shelly/references/field-discipline.md`, "Not authorized"). Results go into this
+document and #978 as they are obtained.
 
-Common rules: one experiment per device at a time; a non-critical, mains-powered Gen2+ device on a
-bench or in a room where losing it costs nothing (never the pool pump, the gate devices or a heater
-in service); the test device keeps its own AP enabled **with a password** during the experiment as a
-recovery path; capture before-state first.
+Common rules: one experiment per device at a time; spare, mains-powered Gen2+ devices that serve no
+function in the house; the test device keeps its own AP enabled **with a password** during the
+experiment as a recovery path, except where E6 turns it off; capture before-state first.
+
+**E0** (owner's check, no configuration change) verifies two assumptions: both main APs broadcast
+their network name (O4), and both bridge onto the home LAN, with the same subnet and DHCP server, so
+that a device stays directly reachable when it moves between them.
 
 **Before-state capture (all experiments)**: `WiFi.GetConfig`, `WiFi.GetStatus`, `Sys.GetStatus`,
 `Shelly.GetDeviceInfo` to a local file outside the repository. Write down which known networks the
@@ -519,7 +673,7 @@ with AP and range extender on can be powered off at will.
 
 ### E3. Scan cost on the smallest target
 
-- **Device**: the smallest-RAM device class installed (for example a Mini Gen3), non-critical.
+- **Device**: a spare of the smallest-RAM class installed (for example a Mini Gen3).
   Reboot first (`mem_peak` is a device-wide high-water mark).
 - **Steps**: 3 scans 5 s apart over HTTP. Record each call's duration, `ram_free` before and after,
   the result count, duplicate names, whether T's own network appears, whether the broker connection
@@ -531,13 +685,20 @@ with AP and range extender on can be powered off at will.
 
 ### E4. Reaching a client behind a Shelly AP
 
-- **Devices**: T as a client of X.
-- **Steps**: `WiFi.ListAPClients` on X; `http://<X ip>:<mport>/rpc/Shelly.GetDeviceInfo` from the
-  NAS's network; T on the broker; reboot T, then X, and re-read `mport` each time;
-  `Shelly.CheckForUpdate` on T; UDP debug from T to a workstation (then turn debug off, as the
-  project rules require).
-- **Expected**: HTTP through `mport` [DOC + FIELD]; the rest unknown.
-- **Decides**: phase 7 (Shelly AP fallback) goes ahead or stops at reporting.
+- **Devices**: T as a client of X, both on firmware 2.0.0 or later.
+- **Steps**:
+  1. Mapped port: read `WiFi.ListAPClients` on X, then call
+     `http://<X address>:<mport>/rpc/Shelly.GetDeviceInfo` from a machine on the home LAN. Check that
+     the answer carries T's id.
+  2. Reboot T, then X. Read `mport` again each time: does it change?
+  3. Trampoline, for information: over HTTP, ask X to run `HTTP.GET` on
+     `http://<T address>/rpc/Shelly.GetDeviceInfo`. Watch the broker: does X publish anything about
+     the request? Use no real password.
+  4. T on the broker: `WiFi.GetStatus`, `WiFi.Scan`, `Shelly.CheckForUpdate`. Record T's `sta_ip` to
+     confirm the client subnet.
+  5. UDP debug from T to a workstation. Then turn debug off, as the project rules require.
+- **Expected**: step 1 answers [DOC + FIELD]. The rest is unknown.
+- **Decides**: step 1 decides whether phase 8 can be built. Step 4 gates phase 7.
 
 ### E5. Client limit (optional)
 
@@ -550,10 +711,18 @@ with AP and range extender on can be powered off at will.
 - **Device**: T.
 - **Steps**: with T on the indoor AP, read whether its AP is still up. Disable the AP; power X off
   with T on X and no `sta1`; check whether T's AP comes back.
-- **Decides**: open point O2 (keep or disable the AP), and the recovery text in 7.4.
+- **Decides**: the recovery text in 7.4, now that O2 is decided.
 
-E0 (owner, no device): confirm that both main APs bridge onto the home LAN (same subnet and DHCP
-server), so a device keeps a reachable address when it moves between them.
+### E7. Recall without a password
+
+- **Devices**: T with `sta` = X and `sta1` = indoor AP, on the broker.
+- **Steps**: (a) with T on X, send over MQTT a `WiFi.SetConfig` holding only `sta.enable = false`.
+  Does the device accept it, and does T join the indoor AP? How long does it take? (b) Send only
+  `sta.enable = true`: does T join X again with its stored password? (c) Send only
+  `ap.enable = false`: is it accepted, and does T stay connected?
+- **Expected**: unknown.
+- **Decides**: whether `wifi check --apply` may recall a device (8.3), and whether stage 3 can run
+  over MQTT.
 
 ## 10. Where this design adds to the decisions
 
@@ -562,45 +731,62 @@ choice:
 
 1. **Wi-Fi writes run in the daemon**, because only the daemon reads the secrets file (4.4). The
    CLI only sends labels.
-2. **Passwords go over HTTP only**, never MQTT (7.1). Today's `device.setup` RPC carries them over
-   the broker.
+2. **Passwords go over HTTP only, to directly reachable devices only** (7.1). Today's `device.setup`
+   RPC carries them over the broker. A device behind a Shelly AP therefore gets none (8.3).
 3. **The scan hides networks at or below about -85 dBm** (changelog 1.5.0). "Another main AP even
    if weak" may therefore be a network the scan cannot see. The design writes it anyway.
 4. **The one-hop rule is stricter than the firmware**, which supports chains since 2.0.0. Both ends
    need firmware 2.0.0 or later.
 5. **Auto-setup does not touch Wi-Fi** (8.5).
-6. **Stage 3 disables the AP on devices that are not Shelly APs** (8.8; O2 is the alternative).
+6. **A Shelly AP's own backup is always a main AP** (6.3), or its fallback would add a second hop.
 
 ## 11. Phases
 
-Each phase is implemented and tested on its own. Experiments run alongside, on the owner's
-authorization.
+Each phase is implemented and tested on its own.
 
 | Phase | Content | Tests | Gate |
 |---|---|---|---|
-| 0 | Fix `pkg/shelly/wifi` types (defects 1, 3, 4, 5), `Device.Ip()` (defect 2), ignore off-subnet hosts (defect 7). | Unit tests decoding the documented JSON; `UpdateHost` subnet guard. | None. Side instance check before release, since it changes host learning fleet-wide. |
-| 1 | Config and secrets (5.1, 5.2); remove Wi-Fi flags from `setup`, `--password` from `wifi config`, the password fields from `DeviceSetupParams`; auto-setup Wi-Fi-free. | Config parsing with test values; RPC types carry no password field. | None. |
-| 2 | Pure selection (section 6) in `internal/myhome/wifi`. | Table tests: each branch of 6.3, ties, absent networks, clamps. | None. |
-| 3 | `wifi.plan` and `wifi.apply` RPC with the staged apply (section 7), main APs only; `setup` calls them. | Fake device for the stage machine (confirm, rollback, strand); one live run on the test device. | E2 for timeouts. |
-| 4 | `ctl shelly wifi check [--apply]`. | Fake fleet; live read-only run. | Phase 3. |
-| 5 | Devices table columns; `ctl shelly wifi ap enable/disable`; stage 3 AP handling. | Migration test; guard tests (excluded, battery, not on main AP). | E6 for the AP choice. |
-| 6 | Defect 6 (`host:port`), on-demand `mport` resolution. | Unit tests; live E4 setup. | E4. |
-| 7 | Shelly APs in selection and apply. | Table tests for Shelly AP branches; live run with a test client. | E1, E4, phase 5, phase 6. |
+| 0 | Addressing (5.4): the in-memory device holds a name and a cached address; the mDNS or router name is stored; `SetDevice` refuses an IP; off-subnet guard; `ctl` keeps the name and installs an mDNS resolver. Defects 2, 6 and 8. | A name survives save, load, export and import; an imported IP is not stored; duplicate router names; guard; `String()` leaves the address alone. | None. Side-instance check before release. |
+| 1 | `pkg/shelly/wifi` types: defects 1, 3, 4 and 5. `sta_ip` goes to the cache only. | Decode the documented JSON; encode `enable: false`; encode a change without `ssid`. | Phase 0, or `sta_ip` would reach an unguarded host. |
+| 2 | Config and secrets (5.1, 5.2); remove the Wi-Fi flags from `setup`, `--password` from `wifi config`, and the password fields from `DeviceSetupParams`. Defect 7. | Config parsing with test values; no RPC type has a password field; a marker password never appears in the logs at any level. | None. |
+| 3 | Selection (section 6) in `internal/myhome/wifi`. | Table tests: each branch of 6.3, ties, absent networks, clamps, a Shelly AP as the device. | None. |
+| 4 | `wifi.plan` and `wifi.apply` with the staged apply (section 7), main APs only. `setup` calls them. | Fake device: confirm, rollback, strand, HTTP lost before a password write (must not use MQTT), wrong device id at the address. One live run on the test device. | Phases 0 to 3. E0. E2 for the timeouts. |
+| 5 | `ctl shelly wifi check [--apply]`, without recall. | Fake fleet; live read-only run. | Phase 4. E3 for the scan cost. |
+| 6 | Devices table columns; `ctl shelly wifi ap enable/disable`; stage 3 AP handling. | Migration; guards (excluded, battery, not on a main AP). | Phase 4. E6 for the recovery text. |
+| 7 | Shelly APs in selection and apply: stage 0, verification over MQTT, the "behind a Shelly AP" report. Recall, if E7 passes. | Table tests; fake device for stage 0; assert that no password is sent once the device is behind a Shelly AP; live run with a test client. | Phases 5 and 6. E1, E4 step 4, E7. |
+| 8, optional | Mapped port (8.3, option A), looked up on demand with `WiFi.ListAPClients`. | Unit tests; live run with the E4 devices. | Phase 7. E4 steps 1 and 2. |
 
-Phase 8, factory-AP devices, is deferred (8.10).
+Every experiment needs the owner to name the device and the hours first (O5).
 
-## 12. Open points for the owner
+**If E7 fails**, phase 7 can still be built without recall. If its step (c) fails, the AP of a device
+going behind a Shelly AP can only be disabled over HTTP, so before the new Wi-Fi is confirmed. That
+departs from O2 and would go back to the owner.
 
-- **O1. Backup when no main AP qualifies and a Shelly AP is primary.** Recommendation: the
-  strongest main AP even if weak, because it does not depend on a second Shelly device. A second
-  Shelly AP is the alternative.
-- **O2. Device AP on devices that are not Shelly APs.** Recommendation: disable it (8.8) and accept
-  factory reset as the recovery. The alternative is to keep it on, secured with the house Shelly AP
-  password, as a recovery path, at the cost of beacons from every device.
-- **O3. Factory-AP devices.** Recommendation: keep the current manual first step (owner's app or
-  web UI puts the device on the home Wi-Fi), then `setup`. Revisit only if that step becomes a
-  burden.
-- **O4. Hidden networks.** If either main AP hides its name, the scan cannot see it and selection
-  fails. Recommendation: confirm both broadcast their name (owner check, as E0).
-- **O5. Authorization for the experiments.** Name the test device(s), the spare devices for X and Y,
-  and the hours.
+**Overlap with other issues**, so that nothing is built twice:
+
+- **#252**: phase 0 is what #340 left undone. The column, its migration and the resolver chain exist
+  and are kept. Track phase 0 under #252 and close #252 with it.
+- **#336**: phase 0 gives the cached address an optional port, and phase 8 would cover #336's first
+  case (a Shelly AP) without a relay. `Via()`, the relay channel and the second case stay in #336.
+- **#707** needs defect 1 fixed as well. Whichever comes first does it.
+
+Phase 0 touches `pkg/shelly/device.go` (137, 315-346, 425-447, 463-495, 601-608, 631-640, 701),
+`pkg/shelly/types/types.go` (39-40, 49-82) and its `fake_device.go`,
+`pkg/shelly/shttp/channel.go` (59-91), `pkg/shelly/mdns.go` (60-66), `internal/myhome/device.go`
+(167-184, 253-285), `internal/myhome/client.go` (87-104), `internal/myhome/sfr/router.go` (85-103),
+`internal/myhome/shelly/setup/setup.go` (441, 456), `myhome/storage/db.go` (207) and
+`myhome/devices/impl/manager.go` (311-316, 508-526, 810).
+
+## 12. Decisions from the review of PR #979
+
+The owner accepted all the recommendations.
+
+| # | Subject | Decision |
+|---|---|---|
+| O1 | Backup when a Shelly AP is primary | **Decided**: the strongest main AP, even weak. It does not depend on a second Shelly device. |
+| O2 | Own AP of a device that is not a Shelly AP | **Decided**: disabled once the new Wi-Fi is confirmed. A stranded device then needs a factory reset. |
+| O3 | Devices still on their factory AP | **Decided**: the user first puts the device on the home Wi-Fi with the Shelly app or web page, then runs `setup`. |
+| O4 | Hidden network names | **Assumption**: both main APs broadcast their name. E0 verifies it before phase 4. |
+| O5 | Experiments | **Approved in principle**, on spare devices only, never on the pool pump or the gate devices. The owner still has to name the test device and the hours before any run. |
+| O6 | Device addressing | **Requirement**: store a host name, from mDNS or the main router's record. An IP belongs in a cache at most (5.4). |
+| O7 | Device behind a Shelly AP | **Proposed**, to confirm with this revision: no password is written to it (8.3, option C). |

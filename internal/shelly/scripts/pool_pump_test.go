@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"regexp"
 	"strconv"
@@ -398,29 +396,17 @@ func TestPoolPump_WaterSupplyRestoresSpeed(t *testing.T) {
 
 	// handleDailyCheck() runs automatically at the end of init (#476: it must
 	// still run under water-supply protection, see the comment on
-	// handleDailyCheck() itself) and, given a reachable forecast URL, its
-	// Open-Meteo fetch can succeed against the real network in a sandbox with
-	// internet access — silently rewriting the run window mid-test via
-	// updateScheduleMode(), racing the assertions below (observed live
-	// 2026-08-12: it rewrote the window to 15:09-18:51 and stopped a pump
-	// this test had just started). A local server returning a body with no
-	// "hourly" field makes onForecast() bail with "Invalid forecast
-	// structure" and getMaxForecastTemp() stay null, so
-	// decideModeFromForecast() returns before touching the window
-	// (pool-pump.js:2430-2436) — deterministic regardless of what network
-	// access the test environment happens to have.
-	brokenForecast := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{}`))
-	}))
-	t.Cleanup(brokenForecast.Close)
-
+	// handleDailyCheck() itself). The forecast is not fetched on-device any
+	// more (#934): it only ever arrives as a retained MQTT push from the
+	// daemon, and this test never publishes one, so maxForecastTemp stays null,
+	// decideModeFromForecast() keeps the mode and the window is never
+	// touched -- deterministic whatever the network does.
 	now := time.Now()
 	deviceState := &script.DeviceState{
 		KVS: kvs,
 		Storage: map[string]interface{}{
 			"schedule-mode": "summer",
-			"forecast-url":  brokenForecast.URL + "?daily=sunrise,sunset",
+			"forecast-url":  poolPumpFakeForecastURL,
 		},
 		ComponentStatus: pro3ComponentStatus(),
 		Schedules:       poolPumpSummerSchedules(now.Add(-1*time.Hour), now.Add(1*time.Hour)),
@@ -1829,23 +1815,13 @@ func solarPayload(availableW float64, tsUnixSec int64) []byte {
 	return data
 }
 
-// offlineForecastURL returns a forecast URL served by a local httptest server
-// that answers `{}`. onForecast() rejects that body ("Invalid forecast
-// structure"), so decideModeFromForecast() returns before touching the mode or
-// the schedules. Without it, handleDailyCheck() at the end of init fetches the
-// real api.open-meteo.com (the emulator makes the call for real) and the
-// outcome depends on live weather and on whether the network answers in time
-// (#815, #671): a cold forecast flips the script to winter, a hot one rewrites
-// the window around the real clock, and a slow or failed one leaves the
-// window unknown so a solar release can never stop the pump.
+// offlineForecastURL returns a stored forecast URL for tests that must never
+// see a forecast. The pump does not fetch it (#934: the daemon does), and these
+// tests never publish a forecast result, so decideModeFromForecast() keeps the
+// seeded mode whatever the network or the weather does (#815, #671).
 func offlineForecastURL(t *testing.T) string {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{}`))
-	}))
-	t.Cleanup(srv.Close)
-	return srv.URL + "?daily=sunrise,sunset"
+	return poolPumpFakeForecastURL
 }
 
 // solarSummerStorage boots the script in summer mode. #621: solar only starts
@@ -2501,48 +2477,19 @@ func TestPoolPump_SolarStaleTsFallsBackImmediately(t *testing.T) {
 // is exactly what happened on the production pump on 2026-08-06.
 //
 // These tests drive the real path — init → handleDailyCheck() →
-// performDailyModeCheck() → forecast → decideModeFromForecast() →
-// updateScheduleMode() — against a local forecast server, and assert on the
-// pump state that results.
+// decideModeFromForecast() → updateScheduleMode() — by retaining a reduced
+// forecast result on this device's fetch-proxy topic, as the daemon does
+// (#465, #934), and assert on the pump state that results. The pump
+// subscribes to that topic during init, so the retained message is replayed
+// to it; the boot daily check (shortened to forecastBootDelayMs) is then the
+// only thing that can turn it into a decision: arrival alone never decides
+// (TestPoolPump_ForecastArrivalDoesNotDecide).
 
-// poolPumpForecastServer serves an Open-Meteo response shaped the way
-// pool-pump.js's onForecast() parses it: 24 hourly temperatures whose index is
-// the hour of day (so the index of the maximum becomes STATE.peakForecastHour)
-// plus one daily sunrise/sunset pair, which decideModeFromForecast() turns
-// into the window's start floor (sunrise + 1h) and stop ceiling (sunset - 0.5h).
-//
-// Local on purpose: the forecast fetch is a plain Shelly.call("HTTP.GET"),
-// which the emulator executes for real. Pointing it at a test server keeps
-// these tests deterministic and offline.
-func poolPumpForecastServer(t *testing.T, peakHour int, sunrise, sunset string) *httptest.Server {
-	t.Helper()
-
-	temps := make([]float64, 24)
-	for i := range temps {
-		temps[i] = 25
-	}
-	// Above poolPumpWindowKVS's max-temp, so computeRunHours()'s temperature
-	// scale clamps to 1 and run hours land exactly on the configured base hours.
-	temps[peakHour] = 40
-
-	body, err := json.Marshal(map[string]interface{}{
-		"hourly": map[string]interface{}{"temperature_2m": temps},
-		"daily": map[string]interface{}{
-			"sunrise": []string{"2026-08-07T" + sunrise},
-			"sunset":  []string{"2026-08-07T" + sunset},
-		},
-	})
-	if err != nil {
-		t.Fatalf("failed to build forecast body: %v", err)
-	}
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(body)
-	}))
-	t.Cleanup(srv.Close)
-	return srv
-}
+// forecastBootDelayMs is the boot daily check delay for tests that wait on a
+// forecast-driven decision: long enough that the retained forecast, replayed at
+// subscribe time, has been handled first (readPoolPumpScript's 200 ms is for
+// tests that do not care).
+const forecastBootDelayMs = 1000
 
 // poolPumpWindowKVS is pro1KVS() with the pool geometry rigged so
 // computeRunHours() returns exactly runHours: flow rate is
@@ -2652,20 +2599,22 @@ func poolPumpSummerSchedulesWrapped(start, stop time.Time) []map[string]interfac
 	}
 }
 
-// poolPumpRewriteResult runs the script against the given fixture, waits for
+// poolPumpRewriteResult runs the script against the given fixture with
+// forecastPayload retained on its forecast topic, waits for
 // the schedule rewrite to land, then reports the active-output the script
 // settled on. wantOutput is what the caller expects; the helper polls for it
 // so a passing test finishes quickly and a failing one still reports the
 // value actually reached.
-func poolPumpRewriteResult(t *testing.T, deviceState *script.DeviceState, wantOutput string) (string, []map[string]interface{}) {
+func poolPumpRewriteResult(t *testing.T, deviceState *script.DeviceState, forecastPayload []byte, wantOutput string) (string, []map[string]interface{}) {
 	t.Helper()
 
-	mc := mqtt.NewMockClient()
+	mc := newPoolPumpBroker()
+	mc.Retain(poolPumpForecastTopic, forecastPayload)
 
 	ctx, cancel := poolPumpRunContext(t, mc)
 	defer cancel()
 
-	buf := readPoolPumpScript(t)
+	buf := readPoolPumpScriptWithBootDelay(t, forecastBootDelayMs)
 	done := make(chan error, 1)
 	go func() {
 		done <- script.RunWithDeviceState(ctx, "pool-pump.js", buf, false, deviceState)
@@ -2749,21 +2698,21 @@ func TestPoolPump_ScheduleRewriteIntoPastStartsPump(t *testing.T) {
 	t.Parallel()
 	skipUnlessNowInside(t, poolPumpWideStartMin, poolPumpWideStopMin)
 
-	srv := poolPumpForecastServer(t, poolPumpWidePeakHour, "00:00", "23:59")
+	forecast := poolPumpForecastPayload(t, poolPumpWidePeakHour, "00:00", "23:59")
 	now := time.Now()
 
 	deviceState := &script.DeviceState{
 		KVS: poolPumpWindowKVS(poolPumpWideRunHours),
 		Storage: map[string]interface{}{
 			"schedule-mode": "summer",
-			"forecast-url":  srv.URL + "?daily=sunrise,sunset",
+			"forecast-url":  poolPumpFakeForecastURL,
 		},
 		ComponentStatus: pro1ComponentStatus(), // pump off
 		// Old window: the start is still ahead of us, so nothing was due yet.
 		Schedules: poolPumpSummerSchedules(now.Add(2*time.Hour), now.Add(4*time.Hour)),
 	}
 
-	got, schedules := poolPumpRewriteResult(t, deviceState, "0")
+	got, schedules := poolPumpRewriteResult(t, deviceState, forecast, "0")
 
 	if ts := poolPumpScheduleTimespec(schedules, "handleMorningStart()"); ts != poolPumpTimespec(1, 0) {
 		t.Fatalf("expected morning start rewritten to 01:00, got %q", ts)
@@ -2781,21 +2730,21 @@ func TestPoolPump_SunriseRewriteStartsPump(t *testing.T) {
 	t.Parallel()
 	skipUnlessNowInside(t, poolPumpWideStartMin, poolPumpWideStopMin)
 
-	srv := poolPumpForecastServer(t, poolPumpWidePeakHour, "00:00", "23:59")
+	forecast := poolPumpForecastPayload(t, poolPumpWidePeakHour, "00:00", "23:59")
 	now := time.Now()
 
 	deviceState := &script.DeviceState{
 		KVS: poolPumpWindowKVS(poolPumpWideRunHours),
 		Storage: map[string]interface{}{
 			"schedule-mode": "summer",
-			"forecast-url":  srv.URL + "?daily=sunrise,sunset",
+			"forecast-url":  poolPumpFakeForecastURL,
 		},
 		ComponentStatus: pro1ComponentStatus(), // pump off, correctly so
 		// Yesterday's window, entirely behind us.
 		Schedules: poolPumpSummerSchedules(now.Add(-5*time.Hour), now.Add(-4*time.Hour)),
 	}
 
-	got, _ := poolPumpRewriteResult(t, deviceState, "0")
+	got, _ := poolPumpRewriteResult(t, deviceState, forecast, "0")
 	if got != "0" {
 		t.Fatalf("sunrise rewrite brought now inside the window: "+
 			"expected the pump to start (active-output=0), got %q", got)
@@ -2809,7 +2758,7 @@ func TestPoolPump_ScheduleRewriteAwayStopsPump(t *testing.T) {
 	t.Parallel()
 	skipIfNowInside(t, poolPumpNarrowStartMin, poolPumpNarrowStopMin)
 
-	srv := poolPumpForecastServer(t, poolPumpNarrowPeakHour, "00:00", "23:59")
+	forecast := poolPumpForecastPayload(t, poolPumpNarrowPeakHour, "00:00", "23:59")
 	now := time.Now()
 
 	cs := pro1ComponentStatus()
@@ -2819,14 +2768,14 @@ func TestPoolPump_ScheduleRewriteAwayStopsPump(t *testing.T) {
 		KVS: poolPumpWindowKVS(poolPumpNarrowRunHours),
 		Storage: map[string]interface{}{
 			"schedule-mode": "summer",
-			"forecast-url":  srv.URL + "?daily=sunrise,sunset",
+			"forecast-url":  poolPumpFakeForecastURL,
 		},
 		ComponentStatus: cs,
 		// Old window contains "now", which is why the pump is running.
 		Schedules: poolPumpSummerSchedules(now.Add(-1*time.Hour), now.Add(1*time.Hour)),
 	}
 
-	got, schedules := poolPumpRewriteResult(t, deviceState, "-1")
+	got, schedules := poolPumpRewriteResult(t, deviceState, forecast, "-1")
 
 	if ts := poolPumpScheduleTimespec(schedules, "handleMorningStart()"); ts != poolPumpTimespec(1, 57) {
 		t.Fatalf("expected morning start rewritten to 01:57, got %q", ts)
@@ -2843,14 +2792,14 @@ func TestPoolPump_ScheduleRewriteOutsideWindowDoesNotStartPump(t *testing.T) {
 	t.Parallel()
 	skipIfNowInside(t, poolPumpNarrowStartMin, poolPumpNarrowStopMin)
 
-	srv := poolPumpForecastServer(t, poolPumpNarrowPeakHour, "00:00", "23:59")
+	forecast := poolPumpForecastPayload(t, poolPumpNarrowPeakHour, "00:00", "23:59")
 	now := time.Now()
 
 	deviceState := &script.DeviceState{
 		KVS: poolPumpWindowKVS(poolPumpNarrowRunHours),
 		Storage: map[string]interface{}{
 			"schedule-mode": "summer",
-			"forecast-url":  srv.URL + "?daily=sunrise,sunset",
+			"forecast-url":  poolPumpFakeForecastURL,
 		},
 		ComponentStatus: pro1ComponentStatus(), // pump off
 		Schedules:       poolPumpSummerSchedules(now.Add(-5*time.Hour), now.Add(-4*time.Hour)),
@@ -2858,7 +2807,7 @@ func TestPoolPump_ScheduleRewriteOutsideWindowDoesNotStartPump(t *testing.T) {
 
 	// Ask for "0" so the helper spends its full budget looking for a start
 	// that must never come.
-	got, _ := poolPumpRewriteResult(t, deviceState, "0")
+	got, _ := poolPumpRewriteResult(t, deviceState, forecast, "0")
 	if got != "-1" {
 		t.Fatalf("now is outside the rewritten window: "+
 			"expected the pump to stay off (active-output=-1), got %q", got)
@@ -2882,21 +2831,21 @@ func TestPoolPump_WrappedScheduleCode_IsWithinRunWindowStartsPump(t *testing.T) 
 	t.Parallel()
 	skipUnlessNowInside(t, poolPumpWideStartMin, poolPumpWideStopMin)
 
-	srv := poolPumpForecastServer(t, poolPumpWidePeakHour, "00:00", "23:59")
+	forecast := poolPumpForecastPayload(t, poolPumpWidePeakHour, "00:00", "23:59")
 	now := time.Now()
 
 	deviceState := &script.DeviceState{
 		KVS: poolPumpWindowKVS(poolPumpWideRunHours),
 		Storage: map[string]interface{}{
 			"schedule-mode": "summer",
-			"forecast-url":  srv.URL + "?daily=sunrise,sunset",
+			"forecast-url":  poolPumpFakeForecastURL,
 		},
 		ComponentStatus: pro1ComponentStatus(), // pump off
 		// Old window: the start is still ahead of us, so nothing was due yet.
 		Schedules: poolPumpSummerSchedulesWrapped(now.Add(2*time.Hour), now.Add(4*time.Hour)),
 	}
 
-	got, schedules := poolPumpRewriteResult(t, deviceState, "0")
+	got, schedules := poolPumpRewriteResult(t, deviceState, forecast, "0")
 
 	if ts := poolPumpScheduleTimespec(schedules, "handleMorningStart()"); ts != poolPumpTimespec(1, 0) {
 		t.Fatalf("updateScheduleMode() failed to find/rewrite the wrapped morning-start job: "+
@@ -2912,7 +2861,7 @@ func TestPoolPump_WrappedScheduleCode_IsWithinRunWindowStopsPump(t *testing.T) {
 	t.Parallel()
 	skipIfNowInside(t, poolPumpNarrowStartMin, poolPumpNarrowStopMin)
 
-	srv := poolPumpForecastServer(t, poolPumpNarrowPeakHour, "00:00", "23:59")
+	forecast := poolPumpForecastPayload(t, poolPumpNarrowPeakHour, "00:00", "23:59")
 	now := time.Now()
 
 	cs := pro1ComponentStatus()
@@ -2922,14 +2871,14 @@ func TestPoolPump_WrappedScheduleCode_IsWithinRunWindowStopsPump(t *testing.T) {
 		KVS: poolPumpWindowKVS(poolPumpNarrowRunHours),
 		Storage: map[string]interface{}{
 			"schedule-mode": "summer",
-			"forecast-url":  srv.URL + "?daily=sunrise,sunset",
+			"forecast-url":  poolPumpFakeForecastURL,
 		},
 		ComponentStatus: cs,
 		// Old window contains "now", which is why the pump is running.
 		Schedules: poolPumpSummerSchedulesWrapped(now.Add(-1*time.Hour), now.Add(1*time.Hour)),
 	}
 
-	got, schedules := poolPumpRewriteResult(t, deviceState, "-1")
+	got, schedules := poolPumpRewriteResult(t, deviceState, forecast, "-1")
 
 	if ts := poolPumpScheduleTimespec(schedules, "handleMorningStart()"); ts != poolPumpTimespec(1, 57) {
 		t.Fatalf("updateScheduleMode() failed to find/rewrite the wrapped morning-start job: "+
@@ -2955,38 +2904,6 @@ func TestPoolPump_WrappedScheduleCode_IsWithinRunWindowStopsPump(t *testing.T) {
 // that changes the active-output outcome); these four cover the remaining
 // arms explicitly required by #509's done-criteria.
 
-// poolPumpWinterForecastServer serves an Open-Meteo response whose every
-// hourly temperature sits under poolPumpWindowKVS()'s temp-threshold (20),
-// so decideModeFromForecast() selects 'winter' and calls
-// updateScheduleMode('winter', null, null) — the no-timings arm that #509's
-// invariant list calls out by name, since a summer-only derivation would not
-// cover it.
-func poolPumpWinterForecastServer(t *testing.T) *httptest.Server {
-	t.Helper()
-
-	temps := make([]float64, 24)
-	for i := range temps {
-		temps[i] = 10
-	}
-	body, err := json.Marshal(map[string]interface{}{
-		"hourly": map[string]interface{}{"temperature_2m": temps},
-		"daily": map[string]interface{}{
-			"sunrise": []string{"2026-08-07T06:00"},
-			"sunset":  []string{"2026-08-07T20:00"},
-		},
-	})
-	if err != nil {
-		t.Fatalf("failed to build winter forecast body: %v", err)
-	}
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(body)
-	}))
-	t.Cleanup(srv.Close)
-	return srv
-}
-
 // TestPoolPump_DailyCheckNoOpRewriteLeavesWindowAndScheduleUnchanged is the
 // "windowChanged false" arm: the schedule already carries exactly the
 // window the forecast recomputes, so updateScheduleMode() writes nothing at
@@ -2996,7 +2913,7 @@ func TestPoolPump_DailyCheckNoOpRewriteLeavesWindowAndScheduleUnchanged(t *testi
 	t.Parallel()
 	skipUnlessNowInside(t, poolPumpWideStartMin, poolPumpWideStopMin)
 
-	srv := poolPumpForecastServer(t, poolPumpWidePeakHour, "00:00", "23:59")
+	forecast := poolPumpForecastPayload(t, poolPumpWidePeakHour, "00:00", "23:59")
 	now := time.Now()
 
 	// poolPumpWideStartMin/StopMin (01:00 / 23:29) is exactly what this
@@ -3010,18 +2927,19 @@ func TestPoolPump_DailyCheckNoOpRewriteLeavesWindowAndScheduleUnchanged(t *testi
 		KVS: poolPumpWindowKVS(poolPumpWideRunHours),
 		Storage: map[string]interface{}{
 			"schedule-mode": "summer",
-			"forecast-url":  srv.URL + "?daily=sunrise,sunset",
+			"forecast-url":  poolPumpFakeForecastURL,
 		},
 		ComponentStatus: pro1ComponentStatus(), // pump off at boot
 		Schedules:       poolPumpSummerSchedules(start, stop),
 	}
 
-	mc := mqtt.NewMockClient()
+	mc := newPoolPumpBroker()
+	mc.Retain(poolPumpForecastTopic, forecast)
 
 	ctx, cancel := poolPumpRunContext(t, mc)
 	defer cancel()
 
-	buf := readPoolPumpScript(t)
+	buf := readPoolPumpScriptWithBootDelay(t, forecastBootDelayMs)
 	done := make(chan error, 1)
 	go func() {
 		done <- script.RunWithDeviceState(ctx, "pool-pump.js", buf, false, deviceState)
@@ -3066,7 +2984,7 @@ func TestPoolPump_DailyCheckNoOpRewriteLeavesWindowAndScheduleUnchanged(t *testi
 // summer-only derivation would not exercise.
 func TestPoolPump_DailyCheckWinterSwitchDerivesNightWindow(t *testing.T) {
 	t.Parallel()
-	srv := poolPumpWinterForecastServer(t)
+	forecast := poolPumpWinterForecastPayload()
 	now := time.Now()
 
 	job := func(id int, code, timespec string, enable bool) map[string]interface{} {
@@ -3090,7 +3008,7 @@ func TestPoolPump_DailyCheckWinterSwitchDerivesNightWindow(t *testing.T) {
 		KVS: poolPumpWindowKVS(poolPumpWideRunHours),
 		Storage: map[string]interface{}{
 			"schedule-mode": "summer",
-			"forecast-url":  srv.URL + "?daily=sunrise,sunset",
+			"forecast-url":  poolPumpFakeForecastURL,
 		},
 		ComponentStatus: pro1ComponentStatus(), // pump off
 		Schedules: []map[string]interface{}{
@@ -3102,12 +3020,13 @@ func TestPoolPump_DailyCheckWinterSwitchDerivesNightWindow(t *testing.T) {
 		},
 	}
 
-	mc := mqtt.NewMockClient()
+	mc := newPoolPumpBroker()
+	mc.Retain(poolPumpForecastTopic, forecast)
 
 	ctx, cancel := poolPumpRunContext(t, mc)
 	defer cancel()
 
-	buf := readPoolPumpScript(t)
+	buf := readPoolPumpScriptWithBootDelay(t, forecastBootDelayMs)
 	done := make(chan error, 1)
 	go func() {
 		done <- script.RunWithDeviceState(ctx, "pool-pump.js", buf, false, deviceState)
@@ -3147,7 +3066,7 @@ func TestPoolPump_DailyCheckWinterSwitchDerivesNightWindow(t *testing.T) {
 // did write a change (the morning job moved) and windowChanged is true.
 func TestPoolPump_DailyCheckMissingEveningJobLeavesWindowUnresolved(t *testing.T) {
 	t.Parallel()
-	srv := poolPumpForecastServer(t, poolPumpWidePeakHour, "00:00", "23:59")
+	forecast := poolPumpForecastPayload(t, poolPumpWidePeakHour, "00:00", "23:59")
 	now := time.Now()
 
 	job := func(id int, code, timespec string, enable bool) map[string]interface{} {
@@ -3167,7 +3086,7 @@ func TestPoolPump_DailyCheckMissingEveningJobLeavesWindowUnresolved(t *testing.T
 		KVS: poolPumpWindowKVS(poolPumpWideRunHours),
 		Storage: map[string]interface{}{
 			"schedule-mode": "summer",
-			"forecast-url":  srv.URL + "?daily=sunrise,sunset",
+			"forecast-url":  poolPumpFakeForecastURL,
 		},
 		ComponentStatus: cs,
 		// No handleEveningStop() job at all, at init or after the rewrite --
@@ -3181,12 +3100,13 @@ func TestPoolPump_DailyCheckMissingEveningJobLeavesWindowUnresolved(t *testing.T
 		},
 	}
 
-	mc := mqtt.NewMockClient()
+	mc := newPoolPumpBroker()
+	mc.Retain(poolPumpForecastTopic, forecast)
 
 	ctx, cancel := poolPumpRunContext(t, mc)
 	defer cancel()
 
-	buf := readPoolPumpScript(t)
+	buf := readPoolPumpScriptWithBootDelay(t, forecastBootDelayMs)
 	done := make(chan error, 1)
 	go func() {
 		done <- script.RunWithDeviceState(ctx, "pool-pump.js", buf, false, deviceState)
@@ -3229,11 +3149,11 @@ func TestPoolPump_DailyCheckMissingEveningJobLeavesWindowUnresolved(t *testing.T
 // with water-supply protection ALREADY active (input:0.state=true in the
 // very first ComponentStatus read) reproduces exactly that shape without
 // needing a live crash: if the guard removed by this fix were still in
-// place, performDailyModeCheck() would never run and schedule-mode would
+// place, the mode decision would never run and schedule-mode would
 // stay 'winter' forever despite a forecast hot enough for 'summer'.
 func TestPoolPump_DailyCheckRunsDuringWaterSupplyProtection(t *testing.T) {
 	t.Parallel()
-	srv := poolPumpForecastServer(t, poolPumpWidePeakHour, "00:00", "23:59")
+	forecast := poolPumpForecastPayload(t, poolPumpWidePeakHour, "00:00", "23:59")
 	now := time.Now()
 
 	cs := pro1ComponentStatus()
@@ -3244,18 +3164,19 @@ func TestPoolPump_DailyCheckRunsDuringWaterSupplyProtection(t *testing.T) {
 		Storage: map[string]interface{}{
 			// No schedule-mode seeded: loadState() defaults to "winter",
 			// matching the live device's post-crash state.
-			"forecast-url": srv.URL + "?daily=sunrise,sunset",
+			"forecast-url": poolPumpFakeForecastURL,
 		},
 		ComponentStatus: cs,
 		Schedules:       poolPumpSummerSchedules(now.Add(2*time.Hour), now.Add(4*time.Hour)),
 	}
 
-	mc := mqtt.NewMockClient()
+	mc := newPoolPumpBroker()
+	mc.Retain(poolPumpForecastTopic, forecast)
 
 	ctx, cancel := poolPumpRunContext(t, mc)
 	defer cancel()
 
-	buf := readPoolPumpScript(t)
+	buf := readPoolPumpScriptWithBootDelay(t, forecastBootDelayMs)
 	done := make(chan error, 1)
 	go func() {
 		done <- script.RunWithDeviceState(ctx, "pool-pump.js", buf, false, deviceState)
@@ -3271,7 +3192,7 @@ func TestPoolPump_DailyCheckRunsDuringWaterSupplyProtection(t *testing.T) {
 	if !ok {
 		t.Fatalf("schedule-mode never became 'summer' while water-supply protection was active at boot "+
 			"(hot forecast, threshold exceeded); got %v — handleDailyCheck() is (again) silently skipping "+
-			"performDailyModeCheck() during protection instead of only refusing pump actuation",
+			"the mode decision during protection instead of only refusing pump actuation",
 			kvsValue(deviceState, "script/pool-pump/schedule-mode"))
 	}
 

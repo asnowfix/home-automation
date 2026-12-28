@@ -122,6 +122,10 @@ killed the production pump.
 
 - `Script.GetStatus` → `mem_used`/`mem_peak`/`mem_free` is a reliable **build fingerprint**.
 - `Script.GetCode` can be fetched back off the device and grepped for a version marker, or hashed.
+  **Before a hardware test of a fix, read the installed code and confirm it contains the fix.** On
+  2026-12-20 the pump was assumed to run the merged build for #938. It ran an older build whose
+  `Switch.SetConfig` sent no `initial_state`, so the planned test could not have exercised the fix, and
+  the #934 "baseline" had been measured on that older build.
 - `Schedule.List` tells you whether the device has any pump schedule jobs at all. A correctly
   configured script with no schedule jobs has no run window and will do nothing, forever.
 - `Script.storage` values do **not** appear in KVS. Copying a device's KVS wholesale does not carry

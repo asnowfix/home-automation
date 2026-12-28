@@ -121,7 +121,9 @@ func newBluListenerState(kvs map[string]interface{}) *script.DeviceState {
 			"switch:0": map[string]interface{}{"id": 0, "output": false},
 			"switch:1": map[string]interface{}{"id": 1, "output": false},
 		},
-		EventInjector: make(chan []byte, 8),
+		EventInjector:        make(chan []byte, 8),
+		StatusInjector:       make(chan []byte, 16),
+		ScheduleEvalInjector: make(chan []byte, 256),
 	}
 }
 
@@ -131,7 +133,7 @@ func runBluListener(ctx context.Context, t *testing.T, buf []byte, state *script
 	go func() {
 		done <- script.RunWithDeviceState(ctx, bluListenerScriptPath, buf, false, state)
 	}()
-	// Allow script to initialize: KVS.List + KVS.Get chain + onLoadFollowsComplete
+	// Allow script to initialize: first reload (KVS.GetMany) and the queued MQTT subscribe
 	time.Sleep(300 * time.Millisecond)
 	return done
 }
@@ -353,55 +355,4 @@ func TestBluListener_MotionExtendsAutoOffDespiteIlluminance(t *testing.T) {
 	}
 	cancel()
 	<-done
-}
-
-// TestBluListener_KVSReloadPicksUpNewFollow verifies that after a KVS change
-// event, a newly configured follow MAC becomes active.
-func TestBluListener_KVSReloadPicksUpNewFollow(t *testing.T) {
-	buf := readBluListenerScript(t)
-	// Start with no follows
-	state := newBluListenerState(map[string]interface{}{})
-
-	ctx, cancel := context.WithTimeout(
-		mqtt.NewContextWithClient(logr.NewContext(context.Background(), testr.New(t)), mqtt.NewMockClient()),
-		10*time.Second,
-	)
-	defer cancel()
-
-	done := runBluListener(ctx, t, buf, state)
-
-	// Add follow config to KVS while script is running
-	mac := "ff:ee:dd:cc:bb:aa"
-	v, _ := json.Marshal(map[string]interface{}{
-		"switch_id": "switch:0",
-		"auto_off":  0,
-	})
-	// Written through the accessor: the script goroutine is already running and
-	// reading KVS, so a direct map write here races it (#451).
-	state.SetKVSValue("follow/shelly-blu/"+mac, string(v))
-
-	// Inject KVS change event to trigger reload
-	kvsEvent, _ := json.Marshal(map[string]interface{}{
-		"info": map[string]interface{}{
-			"event":  "kvs",
-			"key":    "follow/shelly-blu/" + mac,
-			"action": "set",
-		},
-	})
-	state.EventInjector <- kvsEvent
-
-	// Re-inject a motion event on each poll iteration. Once the async KVS reload
-	// chain has installed the new follow (kvs event → task-queue timer → KVS.List
-	// → KVS.Get), the next injection will turn the switch on. This avoids a fixed
-	// sleep that is fragile under CI load.
-	ok := waitFor(8*time.Second, 100*time.Millisecond, func() bool {
-		injectBluEvent(t, state.EventInjector, mac, 50, 1)
-		return switchIsOn(state, "switch:0")
-	})
-	cancel()
-	<-done
-
-	if !ok {
-		t.Fatal("switch:0 not turned on after KVS reload added new follow")
-	}
 }

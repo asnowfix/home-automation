@@ -140,6 +140,12 @@ Device authorizations are bounded and explicit — which devices, which operatio
 are listed in `.claude/skills/shelly/references/field-discipline.md`. Anything not listed is not
 authorized.
 
+**An upload to a production device cannot be delegated to a sub-agent.** The permission check refuses
+a script upload to `filtration-hiver` unless the owner has confirmed it in the session that runs it;
+a coordinator's go-ahead relayed to the agent does not count (2026-12-20, #938: the agent stopped and
+the test waited for the owner). Get the owner's confirmation first, then run the upload from the
+main session, and brief any agent for the read-only and test parts only.
+
 ---
 
 ## Go Development
@@ -599,6 +605,23 @@ go run . ctl shelly script update --force device-name
 ---
 
 ## GitHub Workflows
+
+### Pull requests: checks and merging
+
+- **`build` is the only required check.** `merge-policy` is advisory: a PR with more than 400
+  changed lines or more than 15 files reads "manual merge required", which means the owner
+  approves that merge explicitly. It does not block the merge button.
+- **A branch that is behind `main`** is brought up to date by merging `origin/main` into it (a
+  merge commit, never a rebase or force-push). Wait for `build` to go green on the result, then
+  merge.
+- **Merge with a merge commit** (`gh pr merge <n> --merge`), never squash or rebase.
+
+### `go.work.sum` churns on every build
+
+A local `make build` or `make test` adds or drops a line in `go.work.sum` (indirect test
+dependencies). The committed file builds green in CI, so the change is noise. Revert it before
+committing or pushing (`git checkout go.work.sum`) unless the PR deliberately changes module
+dependencies.
 
 ### Auto-Tagging and Release Process
 

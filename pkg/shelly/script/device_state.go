@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 
 	"github.com/go-logr/logr"
@@ -51,6 +52,46 @@ type DeviceState struct {
 	// JSON object {"code": "handleEveningStop()"} on this channel instead of
 	// waiting on real time.
 	ScheduleEvalInjector chan []byte `json:"-"`
+
+	// StatusInjector, when non-nil, lets a test deliver a status notification
+	// to the script's Shelly.addStatusHandler callbacks, as a device does.
+	// Send the JSON of the notification, e.g. the one a KVS write produces
+	// (measured on a Plus1, firmware 1.7.5, #984):
+	//   {"component":"sys","name":"sys","delta":{"kvs_rev":12}}
+	// WriteKVSExternal and DeleteKVSExternal send it for you.
+	StatusInjector chan []byte `json:"-"`
+
+	// ConnectInjector, when non-nil, delivers an MQTT "connected" notification to
+	// the callback registered with MQTT.setConnectHandler. SetMQTTConnected(true)
+	// sends it; tests normally use that instead of writing here.
+	ConnectInjector chan []byte `json:"-"`
+
+	// mqttDisconnected is the state MQTT.isConnected() reports (inverted so the
+	// zero value means connected, as before). See SetMQTTConnected.
+	mqttDisconnected bool
+
+	// callFailures makes the next N calls of a method fail, see FailNextCalls.
+	callFailures map[string]*callFailure
+
+	// KVSMatchOffsets selects the KVS.GetMany semantics measured on a Shelly
+	// Mini 1 Gen3, firmware 2.2.2: "total" is the number of matches, "offset"
+	// indexes the matches, and offset >= total is error -103 ("Invalid argument
+	// 'offset'..."). With offset 0 and no match it returns an empty page
+	// (unmeasured). Default false: the Plus1 1.7.5 semantics (total = store
+	// size, offset indexes the whole store).
+	KVSMatchOffsets bool `json:"-"`
+
+	// KVSPageSize is the largest number of items one KVS.GetMany call returns;
+	// the device pages its results (23 items returned for 26 matches, 1.7.5).
+	// Zero means defaultKVSPageSize.
+	KVSPageSize int `json:"-"`
+
+	// kvsRev counts KVS writes made through WriteKVSExternal/DeleteKVSExternal,
+	// the value of sys.kvs_rev in the status notification they send.
+	kvsRev int
+
+	// calls counts Shelly.call invocations per lower-cased method name.
+	calls map[string]int
 
 	// OnModified is called whenever the device state is modified (KVS.Set, config changes, etc.)
 	// This allows automatic persistence of state changes during script execution
@@ -568,4 +609,131 @@ func RunWithDeviceFile(ctx context.Context, name string, buf []byte, minify bool
 	}
 
 	return err
+}
+
+// defaultKVSPageSize is the page size KVS.GetMany uses when KVSPageSize is 0.
+const defaultKVSPageSize = 23
+
+// WriteKVSExternal sets a KVS key the way another writer would (the daemon,
+// the CLI, another script) while the script runs, then delivers the one
+// status notification the device emits for any KVS write:
+// {component:"sys", delta:{kvs_rev:N}}, N going up by one per write, an
+// identical value included (measured on 1.7.5, #984). The notification is
+// sent on StatusInjector; with no injector the write still happens.
+func (d *DeviceState) WriteKVSExternal(key string, value interface{}) {
+	d.SetKVSValue(key, value)
+	d.notifyKVSRev()
+}
+
+// DeleteKVSExternal is WriteKVSExternal for a deletion.
+func (d *DeviceState) DeleteKVSExternal(key string) {
+	d.DeleteKVSValue(key)
+	d.notifyKVSRev()
+}
+
+func (d *DeviceState) notifyKVSRev() {
+	d.mu.Lock()
+	d.kvsRev++
+	rev := d.kvsRev
+	ch := d.StatusInjector
+	d.mu.Unlock()
+	if ch == nil {
+		return
+	}
+	msg, _ := json.Marshal(map[string]interface{}{
+		"component": "sys",
+		"name":      "sys",
+		"delta":     map[string]interface{}{"kvs_rev": rev},
+	})
+	ch <- msg
+}
+
+func (d *DeviceState) recordCall(method string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.calls == nil {
+		d.calls = make(map[string]int)
+	}
+	d.calls[strings.ToLower(method)]++
+}
+
+// CallCount returns how many times the script called Shelly.call(method, ...),
+// case-insensitively, so a test can assert what a code path costs.
+func (d *DeviceState) CallCount(method string) int {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.calls[strings.ToLower(method)]
+}
+
+// matchKVS reports whether key matches a KVS.List/GetMany "match" pattern,
+// where "*" matches any run of characters (including "/"). An empty pattern
+// matches everything.
+func matchKVS(pattern, key string) bool {
+	if pattern == "" {
+		return true
+	}
+	parts := strings.Split(pattern, "*")
+	if len(parts) == 1 {
+		return pattern == key
+	}
+	if !strings.HasPrefix(key, parts[0]) {
+		return false
+	}
+	key = key[len(parts[0]):]
+	last := parts[len(parts)-1]
+	for _, mid := range parts[1 : len(parts)-1] {
+		i := strings.Index(key, mid)
+		if i < 0 {
+			return false
+		}
+		key = key[i+len(mid):]
+	}
+	return strings.HasSuffix(key, last)
+}
+
+type callFailure struct {
+	n    int
+	code int
+}
+
+// FailNextCalls makes the next n Shelly.call(method, ...) calls fail with
+// error code `code` instead of running, to reproduce a transient RPC error.
+func (d *DeviceState) FailNextCalls(method string, n, code int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.callFailures == nil {
+		d.callFailures = make(map[string]*callFailure)
+	}
+	d.callFailures[strings.ToLower(method)] = &callFailure{n: n, code: code}
+}
+
+func (d *DeviceState) takeCallFailure(method string) (int, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	f := d.callFailures[strings.ToLower(method)]
+	if f == nil || f.n <= 0 {
+		return 0, false
+	}
+	f.n--
+	return f.code, true
+}
+
+// SetMQTTConnected changes what MQTT.isConnected() reports. Going to connected
+// also notifies the script's MQTT.setConnectHandler callback, through
+// ConnectInjector when set.
+func (d *DeviceState) SetMQTTConnected(connected bool) {
+	d.mu.Lock()
+	d.mqttDisconnected = !connected
+	ch := d.ConnectInjector
+	d.mu.Unlock()
+	if connected && ch != nil {
+		ch <- []byte(`{"connected":true}`)
+	}
+}
+
+// MQTTConnected is what MQTT.isConnected() reports.
+func (d *DeviceState) MQTTConnected() bool {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return !d.mqttDisconnected
 }

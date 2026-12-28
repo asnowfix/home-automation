@@ -4,11 +4,11 @@ toolchain go1.26.12
 
 use (
 	.
-	./pkg/shelly
-	./pkg/devices
-	./pkg/sfr
 	./pkg/beem
+	./pkg/devices
 	./pkg/roomba
+	./pkg/sfr
+	./pkg/shelly
 	./pkg/tapo
 	./pkg/ubus
 )

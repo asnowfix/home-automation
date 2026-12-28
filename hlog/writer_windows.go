@@ -73,6 +73,22 @@ func IsTerminal() bool {
 	return isTerminal
 }
 
+// serviceLogDir returns the log directory of the Windows service,
+// %ProgramData%\MyHome\logs. The path must be absolute: filepath.Join("C:",
+// "ProgramData") gives the drive-relative "C:ProgramData", which resolves
+// against the service's working directory (System32 at start).
+func serviceLogDir() string {
+	programData := os.Getenv("ProgramData")
+	if programData == "" {
+		drive := os.Getenv("SystemDrive")
+		if drive == "" {
+			drive = "C:"
+		}
+		programData = drive + `\ProgramData`
+	}
+	return filepath.Join(programData, "MyHome", "logs")
+}
+
 func getLogDir() string {
 	// If running as a service, use ProgramData
 	isService, err := svc.IsWindowsService()
@@ -81,7 +97,7 @@ func getLogDir() string {
 	}
 
 	if isService {
-		dir := filepath.Join(filepath.VolumeName(os.Getenv("SystemDrive")), "ProgramData", "MyHome", "logs")
+		dir := serviceLogDir()
 		if debugLog != nil {
 			debugLog.Info(1, fmt.Sprintf("Service log dir: %s", dir))
 		}

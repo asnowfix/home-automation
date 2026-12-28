@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"fmt"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -14,6 +16,7 @@ import (
 	"github.com/asnowfix/home-automation/myhome/vacuum"
 	"github.com/asnowfix/home-automation/pkg/sfr"
 	"github.com/go-logr/logr"
+	"github.com/kardianos/service"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 )
@@ -370,14 +373,33 @@ var runCmd = &cobra.Command{
 		// Store Viper instance in global options for daemon to use
 		options.ViperConfig = v
 
+		// A Windows service must answer the Service Control Manager, else start
+		// fails with error 1053. Everywhere else (foreground, systemd) run the
+		// daemon directly so that a Run() error ends the process.
+		asWindowsService := runtime.GOOS == "windows" && !service.Interactive()
+
 		// Crash capture (#909): only the daemon installs it, never `ctl`.
-		closeCrash, err := installCrashOutput(crashDir, time.Now())
+		// The SCM starts services in System32, so anchor the directory.
+		dir := crashDir
+		if asWindowsService {
+			dir = filepath.Join(serviceDataDir(), crashDir)
+		}
+		closeCrash, err := installCrashOutput(dir, time.Now())
 		if err != nil {
 			log.Error(err, "Crash output not installed, continuing without it")
 		} else {
 			defer closeCrash()
 		}
 		crashTestTrigger(log) // no-op unless built with -tags crashtest
+
+		if asWindowsService {
+			s, _, err := load(ctx, nil)
+			if err != nil {
+				return err
+			}
+			log.Info("Running as a Windows service")
+			return s.Run()
+		}
 
 		daemon := NewDaemon(ctx)
 		log.Info("Running in foreground")

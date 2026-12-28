@@ -586,10 +586,12 @@ var STATE = {
   // MQTT connection
   mqttConnected: false,
   
-  // Forecast cache (in-memory, refreshed daily) - cleared after use to save memory
-  forecastUrl: null,          // Open-Meteo forecast URL
+  // Forecast cache (#934: filled by onForecastResult() from the daemon's
+  // fetch-and-transform proxy, #465; the device no longer fetches or parses
+  // the Open-Meteo response itself)
+  forecastUrl: null,          // transient: handed from registerForecastSubscription() to publishForecastSubscription(), null otherwise
   maxForecastTemp: null,      // Only store max temp, not full array (memory optimization)
-  lastForecastFetchDate: null,// Date string (YYYY-M-D) of last fetch
+  forecastPublishedTs: 0,     // ms; the payload's own ts, the staleness clock (never receipt time)
   peakForecastHour: null,      // Hour-of-day (0-23) of max temperature in today's forecast
   sunriseHour: null,           // Fractional hour of today's sunrise (from forecast API)
   sunsetHour: null,            // Fractional hour of today's sunset (from forecast API)
@@ -765,13 +767,6 @@ function loadValueAsync(key, cb) {
   });
 }
 
-// Fractional-day-free "YYYY-M-D" date string, used for day-rollover checks
-// (forecast refresh, runtime/turnover day reset).
-function todayDateString() {
-  var now = new Date();
-  return now.getFullYear() + '-' + (now.getMonth() + 1) + '-' + now.getDate();
-}
-
 // Comparable local-calendar-day number (e.g. 20260811) for a given epoch
 // second. Used instead of a formatted/parsed date string (#469) so day
 // comparisons never depend on round-tripping a string through
@@ -781,7 +776,19 @@ function localDayNumber(epochSec) {
   return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate();
 }
 
-// === WEATHER FORECAST FUNCTIONS (Memory-Optimized) ===
+// === WEATHER FORECAST: DAEMON-SIDE FETCH-AND-TRANSFORM (#465, #934) ===
+//
+// This script no longer fetches or parses the Open-Meteo response. It tells the
+// daemon's fetch proxy (myhome/fetchproxy) once per boot which URL to poll and
+// how to reduce it, subscribes to its own result topic, and caches the five
+// numbers that come back ({max_temp_c, peak_hour, sunrise_h, sunset_h, ts}).
+//
+// Degraded mode (daemon-optional per device): no value, a value whose own `ts`
+// is more than 3 h old, or a payload that does not parse -> the cache is left
+// as it was and decideModeFromForecast() keeps the last summer/winter decision
+// ("winter" on a device that has never decided). The pump never stops
+// filtering. The daemon refreshes hourly and publishes retained, so the value
+// is normally there within seconds of the subscribe.
 function setForecastURL(lat, lon) {
   log('setForecastURL', lat, lon);
   if (lat !== null && lon !== null) {
@@ -792,84 +799,93 @@ function setForecastURL(lat, lon) {
   }
 }
 
-function onForecast(result, error_code, error_message, cb) {
-  if (error_code !== 0) {
-    log('Forecast fetch error code:', error_code, 'message:', error_message);
-    if (typeof cb === 'function') queueTask(function() { cb(); });
-    return;
-  }
+// This device's retained result topic: myhome/fetch/<device id>/<name>, where
+// <name> is the one publishForecastSubscription() registers.
+function forecastResultTopic() {
+  return "myhome/fetch/" + Shelly.getDeviceInfo().id + "/pool-forecast";
+}
 
-  if (!result || !result.body) {
-    log('No forecast data in response');
-    if (typeof cb === 'function') queueTask(function() { cb(); });
-    return;
-  }
-
-  var data = null;
+// Judged from the payload's own ts, never from receipt time: a retained value
+// can already be old when it arrives. A payload without a numeric max_temp_c
+// and ts is refused whole, so junk can neither set data nor refresh the
+// staleness clock. Unparsable payloads change nothing either.
+function onForecastResult(topic, message) {
   try {
-    data = JSON.parse(result.body);
-  } catch (e) {
-    log('JSON parse error');
-    if (e && false) {}
-    if (typeof cb === 'function') queueTask(function() { cb(); });
-    return;
-  }
-
-  // Clear result to free memory immediately
-  result = null;
-
-  if (!data || !data.hourly || !data.hourly.temperature_2m || data.hourly.temperature_2m.length === 0) {
-    log('Invalid forecast structure');
-    data = null;
-    if (typeof cb === 'function') queueTask(function() { cb(); });
-    return;
-  }
-
-  // Extract peak hour and max temp from hourly data; discard array immediately after
-  var temps = data.hourly.temperature_2m;
-  var maxTemp = null;
-  var peakHour = 12;
-  for (var i = 0; i < temps.length; i++) {
-    var temp = temps[i];
-    if (temp !== null && (maxTemp === null || temp > maxTemp)) {
-      maxTemp = temp;
-      peakHour = i;
+    var d = JSON.parse(message);
+    if (!d || typeof d.max_temp_c !== "number" || typeof d.ts !== "number") {
+      log("forecast payload ignored:", message);
+      return;
     }
-  }
-  temps = null;
-  STATE.maxForecastTemp = maxTemp;
-  STATE.peakForecastHour = peakHour;
-
-  // Parse sunrise/sunset from daily section (added to URL for schedule centering)
-  if (data.daily && data.daily.sunrise && data.daily.sunrise.length > 0) {
-    STATE.sunriseHour = parseHourFromISO(data.daily.sunrise[0]);
-  }
-  if (data.daily && data.daily.sunset && data.daily.sunset.length > 0) {
-    STATE.sunsetHour = parseHourFromISO(data.daily.sunset[0]);
-  }
-  data = null;
-
-  STATE.lastForecastFetchDate = todayDateString();
-  log('Forecast cached, max temp:', maxTemp);
-
-  if (typeof cb === 'function') {
-    queueTask(function() { cb(); });
+    STATE.maxForecastTemp = d.max_temp_c;
+    STATE.peakForecastHour = typeof d.peak_hour === "number" ? d.peak_hour : null;
+    STATE.sunriseHour = typeof d.sunrise_h === "number" ? d.sunrise_h : null;
+    STATE.sunsetHour = typeof d.sunset_h === "number" ? d.sunset_h : null;
+    STATE.forecastPublishedTs = d.ts * 1000;
+    log("Forecast updated, max temp:", d.max_temp_c);
+  } catch (e) {
+    log("forecast payload error:", e);
   }
 }
 
-function onDeviceLocation(result, error_code, error_message, cb) {
-  if (error_code === 0 && result) {
-    if (result.lat !== null && result.lon !== null) {
-      log('Auto-detected location: lat=' + result.lat + ', lon=' + result.lon);
-      setForecastURL(result.lat, result.lon);
-      if (typeof cb === 'function') queueTask(function() { cb(); });
-    } else {
-      log('Location detection returned null coordinates');
-      if (typeof cb === 'function') queueTask(function() { cb(); });
-    }
+// Queued as its own task, and MQTT.subscribe() is the last statement: the stack
+// trap of #474 (see subscribeSolarAvailable()).
+function subscribeForecastResult() {
+  log("Subscribing to forecast result topic");
+  MQTT.subscribe(forecastResultTopic(), onForecastResult);
+}
+
+// Publishes this device's subscription (not retained; re-sent every boot, the
+// daemon skips the write when nothing changed). The transform runs in the
+// daemon's goja, not here, so it is not bound by this file's ES5 rules. It
+// throws on a body it cannot use, which makes the daemon publish nothing and
+// leave the last good retained value alone. Kept as one single-quoted literal
+// on one line, built here and not held in a global, so it is only a transient
+// heap string; pool_pump_proxy_test.go extracts this very line and runs it.
+function publishForecastSubscription() {
+  try {
+    var url = STATE.forecastUrl;
+    STATE.forecastUrl = null;
+    if (!url) return;
+    var transform = 'function(b){var o={max_temp_c:null,peak_hour:12,sunrise_h:null,sunset_h:null},d=JSON.parse(b),t=d&&d.hourly&&d.hourly.temperature_2m,x,i;function H(s){var p=String(s).split("T")[1];if(!p)return null;p=p.split(":");var h=Number(p[0]);return isNaN(h)?null:h+(Number((p[1]||"").slice(0,2))||0)/60}if(!(t&&t.length))throw"no hourly data";for(i=0;i<t.length;i++)if(t[i]!==null&&(o.max_temp_c===null||t[i]>o.max_temp_c)){o.max_temp_c=t[i];o.peak_hour=i}x=d.daily;if(x&&x.sunrise&&x.sunrise.length)o.sunrise_h=H(x.sunrise[0]);if(x&&x.sunset&&x.sunset.length)o.sunset_h=H(x.sunset[0]);return o}';
+    MQTT.publish("myhome/fetch/subscribe", JSON.stringify({
+      device_id: Shelly.getDeviceInfo().id,
+      name: "pool-forecast",
+      url: url,
+      transform: transform,
+      interval_seconds: 3600,
+      topic: forecastResultTopic()
+    }), 0, false);
+  } catch (e) {
+    log("forecast subscription error:", e);
+  }
+}
+
+function onDeviceLocation(result, error_code, error_message) {
+  if (error_code === 0 && result && result.lat !== null && result.lon !== null) {
+    log('Auto-detected location: lat=' + result.lat + ', lon=' + result.lon);
+    setForecastURL(result.lat, result.lon);
+    queueTask(publishForecastSubscription);
   } else {
-    log('Location detection error:', error_code, error_message);
-    if (typeof cb === 'function') queueTask(function() { cb(); });
+    log('Location detection failed:', error_code, error_message);
+  }
+}
+
+// Queued once per boot from queueBootDailyCheck(). Uses the stored URL, else detects the
+// location (internet-optional: a failure is logged and the forecast stays
+// absent until the next boot; the daemon keeps polling a subscription it
+// already holds).
+function registerForecastSubscription() {
+  try {
+    var url = loadStorageString(STORAGE_KEYS.forecastUrl);
+    if (url && url.indexOf('daily=') !== -1) {
+      STATE.forecastUrl = url;
+      queueTask(publishForecastSubscription);
+      return;
+    }
+    log('Forecast URL not found, detecting location...');
+    Shelly.call('Shelly.DetectLocation', {}, onDeviceLocation);
+  } catch (e) {
+    log("forecast registration error:", e);
   }
 }
 
@@ -2423,19 +2439,8 @@ function setupMQTT() {
 
 // === SCHEDULE MODE MANAGEMENT ===
 
-// Parse fractional hour from Open-Meteo ISO timestamp ("2025-07-15T06:15")
-function parseHourFromISO(isoStr) {
-  var tIdx = isoStr.indexOf('T');
-  if (tIdx < 0) return null;
-  var timePart = isoStr.slice(tIdx + 1);
-  var colonIdx = timePart.indexOf(':');
-  if (colonIdx < 0) return Number(timePart);
-  var h = Number(timePart.slice(0, colonIdx));
-  var m = Number(timePart.slice(colonIdx + 1, colonIdx + 3));
-  if (isNaN(h)) return null;
-  if (isNaN(m)) m = 0;
-  return h + m / 60;
-}
+// (The sunrise/sunset ISO-timestamp parsing lives in the daemon-side transform,
+// see publishForecastSubscription().)
 
 function lpad2(n) {
   return n < 10 ? '0' + n : String(n);
@@ -2658,63 +2663,14 @@ function updateScheduleMode(newMode, morningStartHours, eveningStopHours) {
   });
 }
 
-function performDailyModeCheck() {
-  log('Performing daily mode check...');
-
-  // Ensure forecast URL is configured
-  // (ensureForecastUrl() inlined -- single call site; was the tail
-  // statement of performDailyModeCheck, so its early returns below are
-  // equivalent to returning from performDailyModeCheck itself.)
-  var ensureForecastUrlCb = function() {
-    // Fetch or use cached forecast
-    // (shouldRefreshForecast() inlined -- single call site.)
-    if (STATE.lastForecastFetchDate === null || STATE.lastForecastFetchDate !== todayDateString()) {
-      log('Fetching fresh forecast for mode check...');
-      // (fetchAndCacheForecast() inlined -- single call site; tail
-      // position within this branch.)
-      var fetchAndCacheForecastCb = function() {
-        decideModeFromForecast();
-      };
-      var url = STATE.forecastUrl || loadStorageString(STORAGE_KEYS.forecastUrl);
-      if (!url) {
-        log('Forecast URL not configured. Skipping.');
-        if (typeof fetchAndCacheForecastCb === 'function') queueTask(function() { fetchAndCacheForecastCb(); });
-        return;
-      }
-      log('Fetching forecast...');
-      Shelly.call("HTTP.GET", {
-        url: url,
-        timeout: 10
-      }, onForecast, fetchAndCacheForecastCb);
-    } else {
-      log('Using cached forecast for mode check');
-      decideModeFromForecast();
-    }
-  };
-
-  if (STATE.forecastUrl) {
-    if (typeof ensureForecastUrlCb === 'function') queueTask(function() { ensureForecastUrlCb(); });
-    return;
-  }
-
-  var storedUrl = loadStorageString(STORAGE_KEYS.forecastUrl);
-  if (storedUrl && storedUrl.indexOf('daily=') !== -1) {
-    STATE.forecastUrl = storedUrl;
-    log('Loaded forecast URL from storage');
-    if (typeof ensureForecastUrlCb === 'function') queueTask(function() { ensureForecastUrlCb(); });
-    return;
-  }
-
-  log('Forecast URL not found, detecting location...');
-  Shelly.call('Shelly.DetectLocation', {}, onDeviceLocation, ensureForecastUrlCb);
-}
-
 function decideModeFromForecast() {
   // (getMaxForecastTemp() inlined -- single call site.)
   var maxTemp = STATE.maxForecastTemp;
 
-  if (maxTemp === null) {
-    log('No forecast data available, keeping mode:', STATE.scheduleMode || 'winter');
+  // Absent, or older than 3 h by the payload's own ts (abs(): a ts in the
+  // future, e.g. milliseconds by mistake, is just as untrustworthy).
+  if (maxTemp === null || Math.abs(Date.now() - STATE.forecastPublishedTs) > 10800000) {
+    log('No fresh forecast (absent or stale), keeping mode:', STATE.scheduleMode || 'winter');
     return;
   }
 
@@ -2774,7 +2730,7 @@ function handleDailyCheck() {
   // stayed stale -- because this function never called ensureRuntimeDay().
   ensureRuntimeDay();
 
-  // #450: this used to skip performDailyModeCheck() entirely while
+  // #450: this used to skip the mode decision entirely while
   // water-supply protection was active. That silently skipped the
   // summer/winter MODE decision too, not just pump actuation -- observed
   // live on 2026-08-11: the script crashed and restarted with protection
@@ -2782,14 +2738,14 @@ function handleDailyCheck() {
   // on 'winter' scheduling on an August evening, and it only self-corrected
   // on a LATER restart/daily-check once protection had cleared.
   //
-  // performDailyModeCheck() -> updateScheduleMode() only reads the forecast
+  // decideModeFromForecast() -> updateScheduleMode() only reads the forecast
   // and rewrites Schedule.List jobs; it does not touch the physical output
   // directly. The one way it can move the pump is by moving the run-window
   // FACT (setWindow), and the policy checks F_WATER first, so a reconcile
   // during protection can only ever settle on "off". Running the daily
   // check during protection is therefore safe; skipping it just delayed a
   // correct decision for no safety benefit.
-  performDailyModeCheck();
+  decideModeFromForecast();
 }
 
 // A schedule edge is the natural expiry for a manual override: whatever the
@@ -3004,11 +2960,17 @@ function continueInit() {
   loadState(finishContinueInit);
 }
 
-// #931 experiment (#864): the boot-time daily check, and with it the forecast
-// HTTP.GET + JSON.parse, runs well after init instead of on the next queue
-// tick, so its allocations do not stack on the start-up ones.
+// #931 experiment (#864): the boot-time daily check runs well after init
+// instead of on the next queue tick, so its allocations do not stack on the
+// start-up ones. #934: the forecast subscription is published here too, for the
+// same reason: building it (the transform plus its JSON, ~1.6 KB) at init would
+// land on the start-up peak, which has under 2 KB of headroom on a Pro1. The
+// result topic is already subscribed since init, so the retained value from the
+// daemon's last hourly refresh is cached by now and the check below decides on
+// it; on a first deploy there is none yet and the decision waits for sunrise.
 function queueBootDailyCheck() {
   try {
+    queueTask(registerForecastSubscription);
     queueTask(handleDailyCheck);
   } catch (e) {
     log('boot daily check error:', e);
@@ -3030,6 +2992,11 @@ function finishContinueInit() {
   // log() -- which is the only reason the bug looked solar-specific.
   // queueTask takes a NAMED function, so this allocates no closure.
   queueTask(setupMQTT);
+
+  // #934: its own queued task, and MQTT.subscribe() is the last thing in it:
+  // nothing may follow a subscribe in the same call chain (#474). The
+  // subscription itself is published later, from queueBootDailyCheck().
+  queueTask(subscribeForecastResult);
 
   // Solar hysteresis (#405): re-evaluate periodically so staleness is
   // detected even if the daemon dies mid-hold-delay and no further MQTT
